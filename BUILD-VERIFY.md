@@ -16,7 +16,8 @@ Barricade); CUDA primary, CPU generic fallback.
   precede `-Isrc`** (src/unicode.h shadows common/unicode.h for
   common/jinja/value.cpp; the real CMake order has common/ first, so this is a
   sweep-only caveat).
-- **PASS (rc=0, measured):** src/llama-context.cpp, src/llama-kv-cache.cpp,
+- **PASS (rc=0, measured):** src/llama-batch.cpp (after the udata_pool fix below),
+  src/llama-context.cpp, src/llama-kv-cache.cpp,
   src/llama-graph.{h,cpp}, src/llama-model.cpp, src/llama-model-loader.cpp,
   all 17 src/llama-kv-stream-*.cpp, ggml/src/ggml.cpp,
   ggml/src/ggml-kv-stream-device.cpp, common/{arg,common,sampling}.cpp,
@@ -115,6 +116,11 @@ llama-cli  -m model.gguf -ctk PTQ1_0 -p "..."          # generation smoke test
    member); added.
 5. `src/llama-model.cpp` — prism orphan block (markov/copy_to_f32 tail)
    excised.
+6. `src/llama-batch.cpp` — prism `LLAMA_MTP_PREFILL_LEAN` udata-pool reuse
+   block auto-merged into `llama_batch_allocr::ubatch_add`, referencing a
+   `udata_pool` member absent from the fork class (llama-batch.h); whole
+   block replaced by the fork's single `make_shared` line (rest of function
+   now byte-identical to fork; TU re-verified rc=0).
 
 ## 3. VM image status
 
