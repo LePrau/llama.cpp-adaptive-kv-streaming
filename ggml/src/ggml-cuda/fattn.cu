@@ -641,6 +641,22 @@ static fattn_vec_case_t ggml_cuda_get_fattn_vec_case(const int64_t head_size, co
     FATTN_VEC_CASES_ALL_D(BF16, F8_E4M3)
     FATTN_VEC_CASES_ALL_D(F8_E4M3, F8_E4M3)
 
+    FATTN_VEC_CASES_ALL_D(PQ2_0M, F16)
+    FATTN_VEC_CASES_ALL_D(PQ2_0M, BF16)
+    FATTN_VEC_CASES_ALL_D(PQ2_0M, Q4_0)
+    FATTN_VEC_CASES_ALL_D(PQ2_0M, Q4_1)
+    FATTN_VEC_CASES_ALL_D(PQ2_0M, Q5_0)
+    FATTN_VEC_CASES_ALL_D(PQ2_0M, Q5_1)
+    FATTN_VEC_CASES_ALL_D(PQ2_0M, Q8_0)
+    FATTN_VEC_CASES_ALL_D(PQ2_0M, PQ2_0M)
+    FATTN_VEC_CASES_ALL_D(F16,  PQ2_0M)
+    FATTN_VEC_CASES_ALL_D(BF16, PQ2_0M)
+    FATTN_VEC_CASES_ALL_D(Q4_0, PQ2_0M)
+    FATTN_VEC_CASES_ALL_D(Q4_1, PQ2_0M)
+    FATTN_VEC_CASES_ALL_D(Q5_0, PQ2_0M)
+    FATTN_VEC_CASES_ALL_D(Q5_1, PQ2_0M)
+    FATTN_VEC_CASES_ALL_D(Q8_0, PQ2_0M)
+
     return nullptr;
 }
 
@@ -1301,6 +1317,8 @@ static bool ggml_cuda_fattn_kv_type_supported(const ggml_type type) {
         case GGML_TYPE_Q5_1:
         case GGML_TYPE_Q8_0:
         case GGML_TYPE_F8_E4M3:
+        case GGML_TYPE_PQ2_0:
+        case GGML_TYPE_PQ2_0M:
             return true;
         default:
             return false;
@@ -1400,6 +1418,11 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
         return BEST_FATTN_KERNEL_NONE;
     }
 
+    // a K/V row must be whole blocks of its type (PQ2_0 / PQ2_0M blocks are 128 wide, D = 64 is half a block)
+    if (K->ne[0] % ggml_blck_size(K->type) != 0 || V->ne[0] % ggml_blck_size(V->type) != 0) {
+        return BEST_FATTN_KERNEL_NONE;
+    }
+
     if (mask && mask->ne[2] != 1) {
         // the kv_rows mask is compacted per sequence, it has no head dimension
         if (kv_rows) {
@@ -1426,6 +1449,11 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
     // If Turing tensor cores are available, use them:
     if (turing_mma_available(cc)) {
         if (can_use_vector_kernel) {
+            // batch-invariant mode: the same (vector) kernel for 1 to 8 queries, so a token verified in a
+            // speculative batch attends with the same arithmetic as a token decoded alone
+            if (ggml_cuda_batch_invariant() && Q->ne[1] <= 8 && Q->ne[3] == 1) {
+                return BEST_FATTN_KERNEL_VEC;
+            }
             if (!ggml_is_quantized(K->type) && !ggml_is_quantized(V->type)) {
                 // the sparse gather exists only in the MMA kernel: (DKQ, DV, 1, 8) with GQA > 4
                 const bool sparse_decode = gqa_opt_applies && gqa_ratio > 4 &&

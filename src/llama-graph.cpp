@@ -27,6 +27,7 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <typeinfo>
 #include <unordered_set>
 
 // dedup helpers
@@ -1421,17 +1422,8 @@ void llm_graph_input_mem_hybrid_iswa_rel::set_input(const llama_ubatch * ubatch)
         attn_ctx->get_swa()->set_input_relative_pos(self_rel_pos_swa, ubatch, extent_swa);
     }
 
-    const int64_t n_rs = mctx->get_recr()->get_n_rs();
-
-    if (inp_rs->s_copy) {
-        GGML_ASSERT(ggml_backend_buffer_is_host(inp_rs->s_copy->buffer));
-        int32_t * data = (int32_t *) inp_rs->s_copy->data;
-
-        // assuming copy destinations ALWAYS happen ONLY on the cells between head and head+n
-        for (uint32_t i = 0; i < n_rs; ++i) {
-            data[i] = mctx->get_recr()->s_copy(i);
-        }
-    }
+    inp_rs->mctx=mctx->get_recr();
+    inp_rs->set_input(ubatch);
 }
 
 bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & params) {
@@ -1539,7 +1531,6 @@ void llm_graph_result::reset() {
     t_layer_inp.resize(LLAMA_MAX_LAYERS + 1);
     std::fill(t_layer_inp.begin(), t_layer_inp.end(), nullptr);
 
-    t_sampled.clear();
     t_sampled_probs.clear();
     t_sampled_logits.clear();
     t_candidates.clear();
@@ -1641,6 +1632,7 @@ bool llm_graph_result::can_reuse(const llm_graph_params & params) {
 
     return res;
 }
+
 
 llm_graph_input_i * llm_graph_result::add_input(llm_graph_input_ptr input) {
     inputs.emplace_back(std::move(input));
@@ -3466,6 +3458,11 @@ ggml_tensor * llm_graph_context::build_attn(
             const auto & k_idxs = inp->get_k_idxs();
             const auto & v_idxs = inp->get_v_idxs();
 
+            // hook point for KV cache calibration tooling (e.g. tools/kv-mean-center): this is
+            // exactly the K tensor that cpy_k() writes into the cache, after any RoPE/rotation
+            // the architecture applies upstream
+            cb(k_cur, "k_cache_in", il);
+
             auto * copy_k = mctx_cur->cpy_k(ctx0, k_cur, k_idxs, il);
             auto * copy_v = mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il);
             ggml_backend_buffer_t managed = nullptr;
@@ -4145,6 +4142,12 @@ ggml_tensor * llm_graph_context::build_rs(
     const int64_t i0 = n_rs - state_copy->ne[0];
 
     ggml_tensor * states_all = ggml_get_rows(ctx0, states, state_copy);
+
+    // With one state there is no relocation tail. Keep the direct gather for backend fusions.
+    if (n_rs == 1 && n_seqs == 1 && !get_state_rows) {
+        ggml_build_forward_expand(gf, states_all);
+        return states_all;
+    }
 
     ggml_tensor * output_states = get_state_rows ?
         get_state_rows(ctx0, states, state_copy_main) :

@@ -1,0 +1,131 @@
+# BUILD-VERIFY.md — kvstream-pq-fork: verified in VM / runs needed on host
+
+Status: draft for host verification · 2026-12-03 (UTC) · produced by the merge-prep session
+
+Scope: merge of **kvstream-fork** (branch `fuss` @ 20cfeef5b) with Prism's
+**PTQ1_0 / PQ2_0 / PQ1_0 KV-quant** capabilities (prism-ml-llama @ 9470eb93d).
+MTP, prism dspark-drafter and GDN-replay (rollback path) are **excluded by
+curation policy**. Targets: RTX 5060 Ti (sm_120, Qube) + RTX 3080 10 GB (sm_86,
+Barricade); CUDA primary, CPU generic fallback.
+
+## 1. Verified inside the VM (Alpine/musl, g++ 15.2.0)
+
+- `g++ -std=c++17 -fsyntax-only -w` with include paths
+  `-I. -Isrc -Iinclude -Iggml/include -Iggml/src -Icommon -Ivendor -Itests
+  -Itools/mtmd -Itools/server -Itools/quantize` — **note: `-Icommon` must
+  precede `-Isrc`** (src/unicode.h shadows common/unicode.h for
+  common/jinja/value.cpp; the real CMake order has common/ first, so this is a
+  sweep-only caveat).
+- **PASS (rc=0, measured):** src/llama-context.cpp, src/llama-kv-cache.cpp,
+  src/llama-graph.{h,cpp}, src/llama-model.cpp, src/llama-model-loader.cpp,
+  all 17 src/llama-kv-stream-*.cpp, ggml/src/ggml.cpp,
+  ggml/src/ggml-kv-stream-device.cpp, common/{arg,common,sampling}.cpp,
+  tools/server/{server-context.cpp,server-common.cpp},
+  tools/quantize/quantize.cpp, tests/test-backend-ops.cpp,
+  tests/test-llama-archs.cpp, common/jinja/value.cpp.
+- Whole-tree sweep over all 838 non-backend TUs was in progress at write time;
+  known false positives so far: `ggml-et/*` (Ascend C, only built with
+  GGML_ET), `ggml-cann/*` (same), `ggml-blas` (needs OpenBLAS headers), the
+  value.cpp include-order case above.
+- `gguf-py/gguf/constants.py`: `py_compile` + standalone import OK;
+  GGMLQuantizationType PQ2_0=142 / PTQ1_0=143 / PQ1_0=144, ftypes
+  MOSTLY_PQ2_0=128 / MOSTLY_PTQ1_0=129 / MOSTLY_PQ1_0=130; GGML_QUANT_SIZES
+  (128,34) / (128,28) / (64,10) match the C++ block structs
+  byte-for-byte (ggml/src/ggml-common.h). PQ2_0M (145, 36 B/128) is KV-only and
+  intentionally absent from constants.py.
+- Structural: 0 conflict markers repo-wide; no dangling ggml_/llama_ symbols in
+  the resolved layers; merge-loss audits done (json-schema files restored to
+  fork, ggml/src/ggml-cuda/mmq-config-cdna.cuh restored, 55 fully-prism-adopted
+  files audited convergent/safe).
+- **NOT verifiable in the VM:** linking, codegen, CUDA `.cu` compilation (needs
+  host nvcc — the NVIDIA toolkit is not musl-friendly), CMake configure,
+  tests, runtime behaviour.
+
+## 2. Host-side runbook (the 40 GB+ RAM machine)
+
+Prereqs: cmake (4.x measured OK), ninja, a C++17 compiler (gcc 13+ or
+clang 17+), CUDA toolkit **12.8+** (nvcc must know sm_120 / Blackwell for the
+5060 Ti; sm_86 for the 3080 comes from the same build).
+
+### 2.1 CUDA build covering both target GPUs
+
+```sh
+cmake -S . -B build -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DGGML_CUDA=ON \
+      -DCMAKE_CUDA_ARCHITECTURES="86;120"
+ninja -C build -j"$(nproc)"
+```
+
+This is the **first full CMake configure + link** of the merged tree — it is
+the main thing the VM checks cannot substitute for. Any configure error
+points at a CMakeLists/include problem the syntax pass could not see.
+
+### 2.2 CPU-only sanity build (no GPU needed)
+
+```sh
+cmake -S . -B build-cpu -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=OFF
+ninja -C build-cpu -j"$(nproc)"
+```
+
+### 2.3 Tests
+
+| Binary | What it covers |
+|---|---|
+| `build/tests/test-backend-ops` | GGML op suite: Gated-Delta-Net cases (fork signature), flash-attn precision sweep (type_KV now includes `GGML_TYPE_PQ2_0M`), mul_mat_id/fusion |
+| `build/tests/test-llama-archs` | arch/variant table (incl. fork LLM_ARCH_DFLASH dspark variant) |
+| `build/tests/test-json-schema`, `test-json-schema-to-grammar` | restored to fork versions — confirm fork behaviour (empty-union error), not prism's declared-order patch |
+| `ctest --test-dir build -R test-cuda` | CUDA-only suite (arena, kv-host, fattn — run where a GPU is attached) |
+
+### 2.4 Bonsai KV-quant types (new from prism)
+
+- Model-side round trip:
+  `llama-quantize in.gguf out.gguf --output-tensor-type <type>` with the new
+  types `PTQ1_0` / `PQ2_0` / `PQ1_0` (ftype 128/129/130), then dequantize /
+  verify.
+- New GGML types: `PQ2_0`=142, `PTQ1_0`=143, `PQ1_0`=144, `PQ2_0M`=145
+  (KV-only flash-attn K type).
+
+### 2.5 KV-cache quantization (the core feature)
+
+```sh
+llama-server -m model.gguf -ctk PQ2_0 -ctv F16 -fa on   # also PTQ1_0 / PQ1_0 / PQ2_0M for -ctk
+llama-cli  -m model.gguf -ctk PTQ1_0 -p "..."          # generation smoke test
+```
+
+- `--kv-mean-center FNAME` (fork feature, kept): requires `-ctk q4_0`;
+  bias file generated with `tools/kv-mean-center`; docs:
+  `docs/kv-mean-center.md`.
+- Watch: KV cpy/dequant paths in src/llama-kv-cache.cpp (PQ2_0/PTQ1_0/PQ2_0M
+  blocks + mean-center k_bar regions were auto-merged and only
+  syntax-checked).
+
+### 2.6 Highest-risk spots (merge damage found & fixed in the VM syntax pass)
+
+1. `tests/test-backend-ops.cpp` — prism's GDN rows/raw-gates class +
+   test_gdn_replay_chain had been auto-merged against ops that don't exist in
+   the merged ggml; restored to fork class/registrations (23 prism
+   registrations excised, fork coverage verified 100 %).
+2. `tools/server/server-common.{h,cpp}` — 5-arg prism
+   `get_token_probabilities` decl/impl vs fork 3-arg call; restored fork pair
+   (prism's static `token_probs_topk` removed).
+3. `src/llama-graph.h` — base class `llm_graph_input_i` block had been
+   dropped; restored from fork.
+4. `src/llama-context.h` — missing `#include "llama-model.h"` (hadamard
+   member); added.
+5. `src/llama-model.cpp` — prism orphan block (markov/copy_to_f32 tail)
+   excised.
+
+## 3. VM image status
+
+- The pi-gondolin image was rebuilt 2026-12-03 with **cmake 4.1.3 + ninja 1.9**
+  baked in (build `df09f1c6-c0f1-54aa-bc44-6e89ae4d6bfb`, assets in
+  `~/.pi/pi-gondolin/my-assets`, verified).
+- Workspace copy `pi-agent/development/gondolin/build-config.json` and host
+  `~/.pi/pi-gondolin/build-config.json` are reconciled (kept: build-base,
+  postBuild `/dev/fd` symlink; added: explicit `cmake`, `ninja`; dropped
+  redundant `g++`/`make` — provided by build-base).
+- After the pi instance is restarted on the new image, in-VM
+  `cmake -S . -B build-vm -G Ninja ... -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`
+  (configure-only, no build) plus completion of the whole-tree syntax sweep
+  can be run without host access.

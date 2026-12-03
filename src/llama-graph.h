@@ -12,6 +12,8 @@
 #include <set>
 #include <functional>
 #include <map>
+#include <string>
+#include <unordered_map>
 
 struct ggml_cgraph;
 struct ggml_context;
@@ -317,6 +319,10 @@ public:
     bool can_reuse(const llm_graph_params & params) override;
     bool can_reuse(const llama_memory_recurrent_context * memory, const llama_ubatch & batch);
 
+    // fill the input tensors from the given recurrent context. The hybrid
+    // input wrappers own an inner llm_graph_input_rs but track the current
+    // memory context themselves, so they pass it in explicitly.
+
     ggml_tensor * s_copy;  // I32 [n_rs]
 
     // views of s_copy, computed once per graph
@@ -325,6 +331,12 @@ public:
     ggml_tensor * s_copy_tail; // I32 [n_rs - 1]
     ggml_tensor * compact_destinations = nullptr; // I32 [n_seqs]
     ggml_tensor * compact_slots = nullptr; // I32 [n_seqs]
+
+    // GDN rows mode only (see build_rs_write_rows): I64 [n_write*n_seqs]
+    // cache-row indices for the snapshot SET_ROWS scatter; created lazily,
+    // shared across recurrent layers
+    ggml_tensor * s_write_rows = nullptr;
+    int64_t       s_write_K    = 0;
 
     const llama_memory_recurrent_context * mctx;
 
@@ -930,9 +942,11 @@ struct llm_graph_params {
             return false;
         }
 
+
         if (n_outputs != other.n_outputs) {
             return false;
         }
+
 
         if (!samplers_equal(samplers, other.samplers)) {
             return false;
@@ -952,7 +966,6 @@ struct llm_graph_params {
             }
         }
 
-        // TODO: https://github.com/ggml-org/llama.cpp/pull/24340#discussion_r3448035248
         if (cparams.nextn_layer_offset != other.cparams.nextn_layer_offset) {
             return false;
         }
@@ -1004,6 +1017,9 @@ public:
 
     ggml_tensor * get_layer_inp(int il) const { return t_layer_inp[il]; }
 
+    // multi-layer hidden-state tap: the per-layer outputs concatenated along dim0
+    // into a single [n_capture * n_embd, n_outputs] tensor, in capture order.
+
     ggml_cgraph  * get_gf()  const { return gf; }
     ggml_context * get_ctx() const { return ctx_compute.get(); }
 
@@ -1022,6 +1038,9 @@ public:
     //   contexts of the input tensors of the graph and we can reuse it for another computation
     // return true if the graph was updated and can be reused
     bool can_reuse(const llm_graph_params & params);
+
+    // ARC-LAB: why can_reuse(params) refuses (diagnostics, LLAMA_MTP_DRAFT_TIMING): "new" (never built), "params"
+    // (allow_reuse), or the type name of the first input that refuses; "" if it would not refuse
 
     llm_graph_input_i * add_input(llm_graph_input_ptr input);
 
@@ -1053,6 +1072,7 @@ public:
     std::vector<ggml_tensor *> t_layer_inp;
 
     std::vector<ggml_tensor *> t_sampled;
+
     std::vector<ggml_tensor *> t_sampled_probs;
     std::vector<ggml_tensor *> t_sampled_logits;
     std::vector<ggml_tensor *> t_candidates;

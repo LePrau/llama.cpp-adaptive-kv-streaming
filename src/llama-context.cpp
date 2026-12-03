@@ -3,10 +3,15 @@
 
 #include "ggml.h"
 #include "llama-arch.h"
+#include "llama-batch.h"
+#include "llama-ext.h"
 #include "llama-graph.h"
 #include "llama-impl.h"
-#include "llama-batch.h"
 #include "llama-io.h"
+#include "llama-kv-cache-iswa.h"
+#include "llama-kv-cache.h"
+#include "llama-memory-hybrid-iswa.h"
+#include "llama-memory-hybrid.h"
 #include "llama-memory.h"
 #include "llama-memory-hybrid.h"
 #include "llama-memory-bounded-kv.h"
@@ -32,6 +37,7 @@
 #include <atomic>
 #include <cstring>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -969,6 +975,16 @@ llama_context::llama_context(
         }
     }
 
+    // the Hadamard transforms this context's graphs consult: the model's own, plus the target's when the model
+    // borrows its token embeddings or output head through ctx_other (those tensors keep the target's folding)
+    hdmd = model.hdmd;
+    if (cparams.ctx_other) {
+        // transforms are keyed by tensor pointer, so borrowed target tensors stay distinct
+        const auto & other = cparams.ctx_other->get_model();
+        hdmd.rot.insert(other.hdmd.rot.begin(), other.hdmd.rot.end());
+        hdmd.inv.insert(other.hdmd.inv.begin(), other.hdmd.inv.end());
+    }
+
     if (cparams.rope_scaling_type == LLAMA_ROPE_SCALING_TYPE_UNSPECIFIED) {
         cparams.rope_scaling_type = hparams.rope_scaling_type_train;
     }
@@ -1517,6 +1533,35 @@ llama_context::llama_context(
         }
 
         memory.reset(model.create_memory(params_mem, cparams));
+
+        if (params.path_kv_mean_center != nullptr) {
+            // collect every standard llama_kv_cache the memory module keeps for attention
+            // layers. hybrid (recurrent + attention) models keep one for their attention
+            // sublayers; SWA variants keep a base/SWA pair. bias tensors are matched by
+            // model layer id, so layers absent from a given cache are simply skipped.
+            std::vector<llama_kv_cache *> kvs;
+            if (auto * kv = dynamic_cast<llama_kv_cache *>(memory.get())) {
+                kvs.push_back(kv);
+            } else if (auto * kv_iswa = dynamic_cast<llama_kv_cache_iswa *>(memory.get())) {
+                kvs.push_back(kv_iswa->get_base());
+                kvs.push_back(kv_iswa->get_swa());
+            } else if (auto * hyb = dynamic_cast<llama_memory_hybrid *>(memory.get())) {
+                kvs.push_back(hyb->get_mem_attn());
+            } else if (auto * hyb_iswa = dynamic_cast<llama_memory_hybrid_iswa *>(memory.get())) {
+                kvs.push_back(hyb_iswa->get_mem_attn()->get_base());
+                kvs.push_back(hyb_iswa->get_mem_attn()->get_swa());
+            }
+            if (kvs.empty()) {
+                throw std::runtime_error("path_kv_mean_center is only supported for standard KV caches "
+                        "(not recurrent-only or MLA/DSA memory types)");
+            }
+            for (auto * kv : kvs) {
+                if (!kv->load_kv_mean_center(params.path_kv_mean_center)) {
+                    throw std::runtime_error("failed to load K-cache mean-centering bias file");
+                }
+            }
+        }
+
         kv_resources = llama_memory_kv_resources_get(memory.get());
         if (cparams.kv_shared_read) {
             auto * target=cparams.ctx_other;
@@ -2301,10 +2346,36 @@ void llama_context::sched_reserve() {
     sched_reserve_state.complete();
 }
 
+// ARC-LAB: LLAMA_SYNC_TRIM bit mask (default all on with a SYCL device, else 0; 0 = upstream behaviour): 1 = skip a context synchronize when the
+// context queued nothing since its last one, 2 = KV-cache rotation matrices kept on the device (llama-kv-cache.cpp)
+bool llama_sycl_present() {
+    static const bool v = [] {
+        ggml_backend_reg_t reg = ggml_backend_reg_by_name("SYCL");
+        return reg != nullptr && ggml_backend_reg_dev_count(reg) > 0;
+    }();
+    return v;
+}
+
+int llama_sync_trim() {
+    static const int v = [] {
+        const char * e = getenv("LLAMA_SYNC_TRIM");
+        return e ? atoi(e) : (llama_sycl_present() ? 3 : 0);
+    }();
+    return v;
+}
+
 void llama_context::synchronize() {
     if (!sched) {
         return;
     }
+
+    // ARC-LAB: LLAMA_SYNC_TRIM bit 1 (default on with SYCL): every getter (logits, sampled tokens, nextn rows, ...) synchronizes,
+    // and the device's one in-order queue is shared by all contexts. With nothing queued by this context since its
+    // last synchronize, its results are already complete: skip the device wait.
+    if ((llama_sync_trim() & 1) && !sync_pending && !cparams.pipeline_parallel) {
+        return;
+    }
+    sync_pending = false;
 
     if (compute_memory) {
         compute_memory->synchronize();
@@ -2702,6 +2773,7 @@ float * llama_context::get_embeddings_layer_inp(uint32_t lid) {
 
     return embd_layer_inp[lid].data;
 }
+
 
 llama_token llama_context::get_sampled_token_ith(int32_t idx) {
     output_reorder();
@@ -3595,6 +3667,7 @@ llm_graph_result * llama_context::process_ubatch(
         }
     }
 
+
     // set the input data for the input tensors
     {
         //const auto t_start_us = ggml_time_us();
@@ -3747,6 +3820,7 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
     sched_reserve();
 
     n_queued_tokens += n_tokens;
+    sync_pending = true;
 
     const uint32_t n_outputs_all = balloc->get_n_outputs();
 
@@ -3862,6 +3936,7 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
         GGML_ASSERT(n_outputs*n_embd <= (int64_t) embd_nextn.size);
         ggml_backend_tensor_get_async(backend_h, t_h_nextn, embd_nextn.data, 0, n_outputs*n_embd*sizeof(float));
     }
+
 
     // TODO: hacky solution
     if (model.arch == LLM_ARCH_T5 && t_embd) {
@@ -4148,6 +4223,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         t_compute_start_us = ggml_time_us();
     }
     n_queued_tokens += n_tokens_all;
+    sync_pending = true;
 
     output_swaps.clear();
     embd_batch_idxs.clear();
@@ -4384,6 +4460,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         const auto * res = process_ubatch(
             ubatch, ctx_type_to_graph_type(cparams.ctx_type), mctx.get(), text_phase, status);
 
+
         if (!res) {
             if (group_execution) group_execution->finish(false);
             // the last ubatch failed or was aborted -> remove all positions of that ubatch from the memory module
@@ -4428,6 +4505,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         if (t_embd && res->get_embd_pooled()) {
             t_embd = res->get_embd_pooled();
         }
+
 
         // extract logits
         if (logits.data && t_logits && n_outputs > 0 && needs_raw_logits(ubatch, sampling.samplers)) {
@@ -4709,9 +4787,10 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
     }
 
     const size_t prev_size = buf_output ? ggml_backend_buffer_get_size(buf_output.get()) : 0;
-    const size_t new_size  =
-        (logits.size + embd.size + embd_nextn.size + embd_layer_inp_float_count + backend_float_count) * sizeof(float) +
-        (                                                                         backend_token_count) * sizeof(llama_token);
+    const size_t new_size  = (logits.size + embd.size + embd_nextn.size +
+                              embd_layer_inp_float_count + backend_float_count) *
+                                 sizeof(float) +
+                             (backend_token_count) * sizeof(llama_token);
 
     // alloc only when more than the current capacity is required
     // TODO: also consider shrinking the buffer
@@ -4770,6 +4849,7 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
             embd_layer_inp[il] = buffer_view<float>{nullptr, 0};
         }
     }
+
 
     if (has_sampling) {
         sampling.logits = {(float *) (base + offset), (size_t)(n_vocab*n_outputs_max)};
@@ -4873,6 +4953,7 @@ void llama_context::output_reorder() {
                 std::swap(embd.data[i0*n_embd_out + k], embd.data[i1*n_embd_out + k]);
             }
         }
+
 
         if (embd_nextn.size > 0 && cparams.embeddings_nextn_masked) {
             for (uint64_t k = 0; k < n_embd_out; k++) {
@@ -5951,6 +6032,7 @@ ggml_cgraph * llama_context::graph_build_reserve(uint32_t n_tokens, uint32_t n_s
 
     this->n_outputs = n_outputs;
 
+
     llama_batch_allocr balloc(model.hparams.n_pos_per_embd());
     llama_ubatch ubatch = native_batch ? *native_batch : balloc.ubatch_reserve(n_tokens/n_seqs, n_seqs);
 
@@ -5982,8 +6064,8 @@ ggml_cgraph * llama_context::graph_build_reserve(uint32_t n_tokens, uint32_t n_s
     auto * gf = model.build_graph(gparams);
 
     // check the graph before scheduling: cross-backend copies break the producer chain that the check follows
-    if (!hadamard_verified && gf && (!model.hdmd.rot.empty() || !model.hdmd.inv.empty())) {
-        llama_verify_hadamard_graph(gf, model.hdmd.rot, model.hdmd.inv, moe_cache.get());
+    if (!hadamard_verified && gf && (!hdmd.rot.empty() || !hdmd.inv.empty())) {
+        llama_verify_hadamard_graph(gf, hdmd.rot, hdmd.inv, moe_cache.get());
         hadamard_verified = true;
     }
 
@@ -6060,6 +6142,7 @@ ggml_status llama_context::graph_compute(
         set_n_threads_fn.second(set_n_threads_fn.first, n_threads);
     }
 
+    sync_pending = true;
     copy_experts.reset();
 
     auto status = compute_memory ? compute_memory->compute_async(gf) :
@@ -7239,6 +7322,7 @@ void llama_context::opt_epoch_iter(
         const uint32_t n_tokens_all = balloc->get_n_tokens();
 
         n_queued_tokens += n_tokens_all;
+    sync_pending = true;
 
         embd_seq.clear();
 
@@ -7392,6 +7476,7 @@ llama_context_params llama_context_default_params() {
         /*.cb_eval_user_data           =*/ nullptr,
         /*.type_k                      =*/ GGML_TYPE_F16,
         /*.type_v                      =*/ GGML_TYPE_F16,
+        /*.path_kv_mean_center         =*/ nullptr,
         /*.moe_cache_size              =*/ 0,
         /*.moe_cache_cpu_share         =*/ 0.0f,
         /*.abort_callback              =*/ nullptr,
@@ -7532,6 +7617,13 @@ llama_context * llama_init_from_model(
             }
         }
     }
+
+    if (params.path_kv_mean_center != nullptr && params.type_k != GGML_TYPE_Q4_0) {
+        LLAMA_LOG_ERROR("%s: path_kv_mean_center requires the K cache type to be Q4_0 (got %s)\n",
+                __func__, ggml_type_name(params.type_k));
+        return nullptr;
+    }
+
 
     if (params.pooling_type != LLAMA_POOLING_TYPE_UNSPECIFIED &&
         params.pooling_type != model->hparams.pooling_type) {
@@ -7835,6 +7927,7 @@ void llama_set_nextn_layer_offset(llama_context * ctx, int32_t offset) {
     ctx->set_nextn_layer_offset(offset);
 }
 
+
 llama_memory_t llama_get_memory(const struct llama_context * ctx) {
     if (!ctx) {
         return nullptr;
@@ -7849,6 +7942,7 @@ float * llama_get_embeddings_nextn(llama_context * ctx) {
     return ctx->get_embeddings_nextn();
 }
 
+
 float * llama_get_embeddings_nextn_ith(llama_context * ctx, int32_t i) {
     ctx->synchronize();
 
@@ -7860,6 +7954,8 @@ float * llama_get_embeddings_layer_inp(llama_context * ctx, uint32_t lid) {
 
     return ctx->get_embeddings_layer_inp(lid);
 }
+
+
 
 bool llama_set_sampler(llama_context * ctx, llama_seq_id seq_id, llama_sampler * smpl) {
     return ctx->set_sampler(seq_id, smpl);

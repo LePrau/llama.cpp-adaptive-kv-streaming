@@ -11,6 +11,7 @@
 #include "llama-memory.h"
 #include "llama-memory-recurrent-provider.h"
 #include "llama-moe-cache.h"
+#include "llama-model.h"
 #include "llama-kv-stream-logical-cache.h"
 
 #include "ggml-cpp.h"
@@ -210,6 +211,7 @@ struct llama_context {
     float * get_embeddings_nextn();
     float * get_embeddings_nextn_ith(int32_t i);
 
+
     float * get_embeddings_layer_inp(uint32_t lid);
 
     ggml_tensor * get_layer_inp_dev() const { return layer_inp_dev; }
@@ -256,6 +258,7 @@ struct llama_context {
     bool set_ctx_state_src(llama_context * ctx_src);
     bool supports_state_row() const;
     void set_nextn_layer_offset(int32_t offset);
+
     void set_causal_attn(bool value);
     void set_kv_stream_decode(bool value) { cparams.kv_stream_decode = value; }
 
@@ -530,6 +533,7 @@ private:
     std::vector<buffer_view<float>> embd_layer_inp;
     std::vector<int32_t> embd_batch_idxs; // extracted index -> original batch index
 
+
     struct sampling_info {
         // !samplers.empty() to check if any samplers are active
         std::map<llama_seq_id, llama_sampler *> samplers;
@@ -680,6 +684,10 @@ private:
 
     llm_graph_result * gf_res_prev_active = nullptr;
 
+    // the Hadamard transforms this context's graphs consult: the model's own, plus the target's when the model
+    // borrows its token embeddings or output head through ctx_other (those tensors keep the target's folding)
+    llama_hadamard hdmd;
+
     // host buffer for the model output (logits and embeddings)
     ggml_backend_buffer_ptr buf_output;
 
@@ -714,6 +722,7 @@ private:
     std::map<llama_seq_id, llama_memory_buffers> mem_storage;
 
     bool has_evaluated_once = false;
+    bool sync_pending       = true;  // ARC-LAB: work queued since the last synchronize (LLAMA_SYNC_TRIM)
 
     // env: LLAMA_GRAPH_REUSE_DISABLE
     bool graph_reuse_disable = false;
