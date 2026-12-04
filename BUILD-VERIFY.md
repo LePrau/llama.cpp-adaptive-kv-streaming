@@ -176,6 +176,21 @@ llama-cli  -m model.gguf -ctk PTQ1_0 -p "..."          # generation smoke test
    static `ggml_compute_forward_gated_delta_net_replay_f32` + dispatcher
    auto-merged, duplicating the fork's replay (redefinition); both fixed —
    fork concat loop restored, prism block deleted. Committed `4bf23d98a`.
+10. `ggml/src/ggml-cuda/mmq.{cuh,cu}` + `common.cuh` — auto-merge kept FORK's
+    `struct mmq_args` (ends `ntj, J_best, fusion`), but prism's J=128 sm_90+
+    PQ2/PTQ1 kernel (`mmq-pq2-j128.cuh`) + launcher use two more trailing
+    fields → host build failed at `mmq.cuh:1693` ("no matching function for
+    call to 'mul_mat_q_case'"). Also fork renamed `GGML_CUDA_CC_DGX_SPARK` →
+    `GGML_CUDA_CC_GB10` (both 1210); prism-era hunks still use the old name
+    (11 refs). Fixed: struct += `const int32_t * expert_bounds = nullptr;`
+    `int64_t ncols_max = 0;` (appended after `fusion` — fork's positional init
+    order untouched); both aggregate-init sites in mmq.cu updated (dense:
+    `nullptr, ne1`; MoE: `nullptr, ne12` — fork's MoE routes via `tile_spec`,
+    and the j128 path engages only when `ncols_max == ncols_dst`, so
+    `expert_bounds=nullptr` is never dereferenced); restored `#define
+    GGML_CUDA_CC_DGX_SPARK 1210` alias in `common.cuh`. Verified by the full-TU
+    semantic check below — 100 % of remaining errors are `<<<` launch-syntax
+    FPs (see §3).
 
 ## 3. VM image status
 
@@ -199,6 +214,22 @@ llama-cli  -m model.gguf -ctk PTQ1_0 -p "..."          # generation smoke test
   stub CUDA headers (`/workspace/tmp/cudastub/`) → **0 failures**. Catches
   unbalanced `#if/#else/#endif`, unresolvable `#include`, `#error`; NOT a
   substitute for nvcc semantics.
+- **CUDA semantic check (2026-12-03, in-VM, real headers)** — stronger, catches
+  missing members/types/signatures (the mmq_args class): `g++ -fsyntax-only
+  -std=c++17 -x c++ -include /workspace/tmp/cudastub/intrinsics.h
+  -I/workspace/tmp/cuda/include -Iggml/src/ggml-cuda -Iggml/src -Iggml/include
+  -Iinclude -Icommon -Ivendor -D_GNU_SOURCE -D_XOPEN_SOURCE=600
+  -DGGML_CUDA_USE_GRAPHS <file>`. Real CUDA 13.5 headers (Paul's drop,
+  `/workspace/tmp/cuda/include`, 193 entries incl. cccl) + force-included stub
+  of nvcc-reserved specifiers/device builtins (`__launch_bounds__`, `threadIdx`,
+  `__shfl_sync`, … — invisible to host-mode g++). **Known FP class:** CUDA
+  kernel-launch syntax `kernel<<<cfg>>>(args)` — ~2–3 errors per launch site,
+  all on `<<<` lines (incl. `common.cuh:1854`, the launch-wrapper template,
+  in every TU); plus 2 `-Wreturn-type` warnings (`__CUDA_ARCH__`-guarded
+  bodies skipped in host mode). NOT a substitute for nvcc (no codegen/PTX/
+  register checks). Baseline measured: `mmq.cu` = 17 errors, 100 % launch
+  syntax. Full 345-file sweep: driver `/workspace/tmp/cuda-semantic-sweep.sh`,
+  log `/workspace/tmp/cuda-semantic.log` (background at 2026-12-03).
 - **Fixed — host build blocker #1 (Barricade nvcc error "unbeendetes #else"
   at `ggml-cuda.cu:4764`):** `ggml_cuda_topk_moe_group_fusion` — the auto-merge
   took prism's `#if defined(GGML_USE_HIP) ... #else` wrapper but fork's function

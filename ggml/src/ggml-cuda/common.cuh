@@ -62,6 +62,7 @@
 #define GGML_CUDA_CC_BLACKWELL_DC    1000  // B200 / GB200 (sm_100); GGML_CUDA_CC_BLACKWELL is consumer sm_120
 #define GGML_CUDA_CC_BLACKWELL       1200
 #define GGML_CUDA_CC_GB10            1210
+#define GGML_CUDA_CC_DGX_SPARK       1210  // alias: prism-era name for GB10 (DGX Spark), same value
 #define GGML_CUDA_CC_RUBIN           1300
 #define GGML_CUDA_CC_OFFSET_AMD      0x1000000
 #define GGML_CUDA_CC_OFFSET_MTHREADS 0x0100000

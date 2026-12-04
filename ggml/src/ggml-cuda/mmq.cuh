@@ -1590,6 +1590,9 @@ struct mmq_args {
     int64_t ntj;
     int J_best; // Tile width in ne11(dense)/ne12(MoE) direction to use for optimal performance.
     ggml_cuda_mm_fusion_args_device fusion = {}; // gate != nullptr selects the fused gate/up/GLU path
+    // prism additions (mmq-pq2-j128.cuh); appended after fusion so fork's positional init order is untouched:
+    const int32_t * expert_bounds = nullptr;
+    int64_t ncols_max = 0;
 };
 
 static size_t mmq_get_nbytes_shared(const ggml_cuda_mmq_config & config, const int cc) {
