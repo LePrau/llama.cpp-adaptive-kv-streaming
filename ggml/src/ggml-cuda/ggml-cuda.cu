@@ -4793,6 +4793,7 @@ static bool ggml_cuda_topk_moe_group_fusion(const struct ggml_cgraph * cgraph, i
     args.n_groups     = n_groups;
     args.n_group_used = n_group_used;
     return true;
+#endif // defined(GGML_USE_HIP) && HIP_VERSION < 60300000
 }
 
 static bool ggml_cuda_topk_moe_fusion(const struct ggml_cgraph * cgraph, int node_idx, ggml_cuda_topk_moe_args & args) {

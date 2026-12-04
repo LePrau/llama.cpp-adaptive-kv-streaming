@@ -190,7 +190,30 @@ llama-cli  -m model.gguf -ctk PTQ1_0 -p "..."          # generation smoke test
   of the merged tree: `cmake -S . -B build-vm -G Ninja -DCMAKE_BUILD_TYPE=Release
   -DGGML_CUDA=OFF -DCMAKE_EXPORT_COMPILE_COMMANDS=ON` → rc=0 (22.1 s); only
   warning class = OpenSSL not found (HTTPS disabled in cpp-httplib — no
-  feature impact). `ninja -C build-vm -j1 llama` running (overnight): ggml-base
-  + ggml-cpu linked, llama library TUs compiling (the KV-quant TU
-  `llama-kv-cache.cpp` is the long one on TCG). Whole-tree syntax sweep running
-  in parallel (log `/workspace/tmp/sweep.log`).
+  feature impact). `ninja -C build-vm -j1 llama` ran overnight and died in the
+  image-swap restart (ggml-base+ggml-cpu linked, ~20/60 llama TUs done — resume
+  on host). Whole-tree syntax sweep running in parallel (log
+  `/workspace/tmp/sweep.log`).
+- **CUDA preprocessor check (2026-12-03):** `g++ -E -std=c++17 -x c++` over all
+  345 `ggml-cuda` `.cu`/`.cuh` files (list `/workspace/tmp/cuda-files.txt`) with
+  stub CUDA headers (`/workspace/tmp/cudastub/`) → **0 failures**. Catches
+  unbalanced `#if/#else/#endif`, unresolvable `#include`, `#error`; NOT a
+  substitute for nvcc semantics.
+- **Fixed — host build blocker #1 (Barricade nvcc error "unbeendetes #else"
+  at `ggml-cuda.cu:4764`):** `ggml_cuda_topk_moe_group_fusion` — the auto-merge
+  took prism's `#if defined(GGML_USE_HIP) ... #else` wrapper but fork's function
+  tail, losing the `#endif` → restored (structure now matches prism
+  :4124-4158). Verified: `#if` depth delta 0, `g++ -E` rc=0 on the file.
+- **Fixed — only real whole-tree sweep failure:** `tests/test-kv-mean-center.cpp`
+  used prism's `llama_model_saver(llm_arch, gguf_context*)` ctor, absent because
+  the merge kept fork's `llama-model-saver.{h,cpp}` byte-identical → ported the
+  second ctor + `gguf_ctx_owned` member (fork's `llama_arch_supports_save`
+  assert kept in the model ctor). Both files rc=0 under `-fsyntax-only`.
+- **Sweep triage (213 failures at 2026-12-03, sweep still running in tests/):**
+  ~185 vendor-SDK backend dirs (ggml-et/openvino/hexagon/virtgpu/zdnn/cann/rpc/
+  zendnn/webgpu/blas — vendor headers absent in VM); 2 jinja include-order
+  FPs; `common/download.cpp` = `linux/limits.h` absent (musl VM FP); `ggml-cpu.c`
+  = `cpu_set_t` musl FP (the real in-VM CMake build compiles it fine);
+  `ggml.c`/`src/llama.cpp` = generated `-version.h` (present in `build-vm/`);
+  5 `test-cuda-*`/`test-host-buffer-release` = CUDA/`mach/mach.h` headers
+  (host-side only). 1 real failure → fixed above.
