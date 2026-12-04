@@ -24,10 +24,19 @@ Barricade); CUDA primary, CPU generic fallback.
   tools/server/{server-context.cpp,server-common.cpp},
   tools/quantize/quantize.cpp, tests/test-backend-ops.cpp,
   tests/test-llama-archs.cpp, common/jinja/value.cpp.
-- Whole-tree sweep over all 838 non-backend TUs was in progress at write time;
-  known false positives so far: `ggml-et/*` (Ascend C, only built with
+- Whole-tree sweep over all 838 non-backend TUs is running (log
+  `/workspace/tmp/sweep.log` — persistent, not /tmp); known false positives so
+  far: `ggml-et/*` (Ascend C, only built with
   GGML_ET), `ggml-cann/*` (same), `ggml-blas` (needs OpenBLAS headers), the
-  value.cpp include-order case above.
+  value.cpp include-order case above. The sweep's exclude list skips
+  `ggml-cpu/` subdirs (arch/x86, …) — those are covered by the ninja build
+  below.
+- **First real codegen+link of the merged tree (in VM, `ninja -j1 llama`,
+  `-DGGML_CUDA=OFF`):** CMake configure rc=0 (22.1 s, `build-vm/`); ggml-base
+  and ggml-cpu compiled **and linked**; 3 further merge artifacts found in the
+  build that the syntax pass missed (sweep exclude + generated headers), all
+  fixed: ggml.c GDN block, quants.c orphan `#if`, ops.cpp concat header +
+  replay dup (items 7–9 in §2.6).
 - `gguf-py/gguf/constants.py`: `py_compile` + standalone import OK;
   GGMLQuantizationType PQ2_0=142 / PTQ1_0=143 / PQ1_0=144, ftypes
   MOSTLY_PQ2_0=128 / MOSTLY_PTQ1_0=129 / MOSTLY_PQ1_0=130; GGML_QUANT_SIZES
@@ -57,6 +66,14 @@ cmake -S . -B build -G Ninja \
       -DCMAKE_CUDA_ARCHITECTURES="86;120"
 ninja -C build -j"$(nproc)"
 ```
+
+**nvcc memory hotspot (reported from the Barricade builds, Paul):** nvcc and
+its subprocesses (ptxas) have by far the largest RAM footprint and the longest
+compile time — **40+ GB peak** on the per-quant-type CUDA kernel TUs (the
+mmq / quantize / mul-mat family), producing ~10–12 MB per-quant-type objects
+(named after the quant type, e.g. `q8_1`, `q4_2`). Ensure **swap is enabled**
+and consider capping `-j` for the CUDA steps (CPU steps first, then CUDA);
+an overnight run is the plan.
 
 This is the **first full CMake configure + link** of the merged tree — it is
 the main thing the VM checks cannot substitute for. Any configure error
@@ -121,6 +138,21 @@ llama-cli  -m model.gguf -ctk PTQ1_0 -p "..."          # generation smoke test
    `udata_pool` member absent from the fork class (llama-batch.h); whole
    block replaced by the fork's single `make_shared` line (rest of function
    now byte-identical to fork; TU re-verified rc=0).
+7. `ggml/src/ggml.c` — prism GDN block auto-merged into the fork's GDN region:
+   `ggml_gated_delta_net_rows` + `ggml_gated_delta_net_set_raw_gates` (0 decls
+   in merged ggml.h) and a 10-arg `ggml_gated_delta_net_replay` duplicating
+   the fork's 6-arg one; block deleted, fork's static
+   `ggml_gdn_capture_validate` helper restored verbatim (caught in the ninja
+   build — it was a sweep skip). Committed `1804c74be`.
+8. `ggml/src/ggml-cpu/arch/x86/quants.c` — auto-merge left an orphan
+   `#if defined(__AVX2__) || defined(__AVX512F__)` before
+   `ggml_vec_dot_pq1_0_q8_0` (no matching `#endif` — `unterminated #if` at
+   codegen); line deleted, full-file #if balance 0. Committed `1804c74be`.
+9. `ggml/src/ggml-cpu/ops.cpp` — (a) fork's concat loop-header block (7 lines)
+   replaced by a stray `}` (orphaned loop body — syntax error); (b) prism's
+   static `ggml_compute_forward_gated_delta_net_replay_f32` + dispatcher
+   auto-merged, duplicating the fork's replay (redefinition); both fixed —
+   fork concat loop restored, prism block deleted. Committed `4bf23d98a`.
 
 ## 3. VM image status
 
@@ -131,7 +163,11 @@ llama-cli  -m model.gguf -ctk PTQ1_0 -p "..."          # generation smoke test
   `~/.pi/pi-gondolin/build-config.json` are reconciled (kept: build-base,
   postBuild `/dev/fd` symlink; added: explicit `cmake`, `ninja`; dropped
   redundant `g++`/`make` — provided by build-base).
-- After the pi instance is restarted on the new image, in-VM
-  `cmake -S . -B build-vm -G Ninja ... -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`
-  (configure-only, no build) plus completion of the whole-tree syntax sweep
-  can be run without host access.
+- **Done since (2026-12-03, post-restart):** first full in-VM CMake configure
+  of the merged tree: `cmake -S . -B build-vm -G Ninja -DCMAKE_BUILD_TYPE=Release
+  -DGGML_CUDA=OFF -DCMAKE_EXPORT_COMPILE_COMMANDS=ON` → rc=0 (22.1 s); only
+  warning class = OpenSSL not found (HTTPS disabled in cpp-httplib — no
+  feature impact). `ninja -C build-vm -j1 llama` running (overnight): ggml-base
+  + ggml-cpu linked, llama library TUs compiling (the KV-quant TU
+  `llama-kv-cache.cpp` is the long one on TCG). Whole-tree syntax sweep running
+  in parallel (log `/workspace/tmp/sweep.log`).
