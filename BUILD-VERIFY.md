@@ -59,13 +59,35 @@ clang 17+), CUDA toolkit **12.8+** (nvcc must know sm_120 / Blackwell for the
 
 ### 2.1 CUDA build covering both target GPUs
 
+Measured working flags (2026-12-03, CMake cross-checked vs the fork):
+
+- The only functional CMake delta merged-vs-fork: `ggml/CMakeLists.txt` adds
+  `GGML_SSSE3` (optional, OFF by default) and extends the default
+  `GGML_CUDA_FA_QUANTS` with the `pq2_0m` combinations. FA_TYPES in the merged
+  tree = `q4_0 q4_1 q5_0 q5_1 q8_0 bf16 f16 f8_e4m3 pq2_0m` — **pq2_0m is the
+  only new KV type with flash-attn kernels**; PQ2_0 / PTQ1_0 / PQ1_0 run the
+  standard (non-FA) attention path, no flag needed. `f16-f16` is always
+  auto-added; comma separation is accepted (CMake normalizes to `;`).
+- Root / src / common CMakeLists are byte-identical to the fork.
+
+**RTX 3080 (sm_86, Barricade) — from inside the repo:**
 ```sh
-cmake -S . -B build -G Ninja \
-      -DCMAKE_BUILD_TYPE=Release \
-      -DGGML_CUDA=ON \
-      -DCMAKE_CUDA_ARCHITECTURES="86;120"
-ninja -C build -j"$(nproc)"
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF \
+      -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTECTURES=86 \
+      -DGGML_CUDA_FA_QUANTS="q8_0-q4_0,q8_0-q8_0,q4_0-q4_0,pq2_0m-f16,pq2_0m-pq2_0m,q4_0-pq2_0m" \
+      -DLLAMA_BUILD_TESTS=OFF -DLLAMA_USE_PREBUILT_UI=OFF .
+ninja -C build -j4   # cap -j (nvcc hotspot); swap on
 ```
+The three `pq2_0m-*` entries make `-ctk PQ2_0M -fa on` work (K=pq2_0m with
+V=f16/pq2_0m/q4_0); trim to just `pq2_0m-f16` to save nvcc time if desired.
+
+**RTX 5060 Ti (sm_120, Qube):** same command with
+`-DCMAKE_CUDA_ARCHITECTECTURES=120` (needs CUDA 12.8+).
+
+**Fallbacks:** tests via a second configure `-DLLAMA_BUILD_TESTS=ON -B
+build-tests` (builds the 5 new prism tests + fork suite); if a pre-12.8
+CUDA toolkit errors on the link compression default:
+`-DGGML_CUDA_COMPRESSION_MODE=none`.
 
 **nvcc memory hotspot (reported from the Barricade builds, Paul):** nvcc and
 its subprocesses (ptxas) have by far the largest RAM footprint and the longest
@@ -75,9 +97,10 @@ mmq / quantize / mul-mat family), producing ~10–12 MB per-quant-type objects
 and consider capping `-j` for the CUDA steps (CPU steps first, then CUDA);
 an overnight run is the plan.
 
-This is the **first full CMake configure + link** of the merged tree — it is
-the main thing the VM checks cannot substitute for. Any configure error
-points at a CMakeLists/include problem the syntax pass could not see.
+This is the first full **CUDA** configure + link of the merged tree — the
+part the VM checks cannot substitute for (the VM has already covered the CPU
+configure + partial link). Any configure error points at a CMakeLists/include
+problem the syntax pass could not see.
 
 ### 2.2 CPU-only sanity build (no GPU needed)
 
