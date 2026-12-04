@@ -4584,22 +4584,6 @@ static int ggml_cuda_try_fwht_q8(ggml_backend_cuda_context & ctx, const ggml_cgr
     return consumed;
 }
 
-struct ggml_cuda_byte_range {
-    uintptr_t beg = 0;
-    uintptr_t end = 0;
-};
-
-static ggml_cuda_byte_range ggml_cuda_tensor_range(const ggml_tensor * t) {
-    ggml_cuda_byte_range r;
-    r.beg = (uintptr_t) t->data;
-    r.end = r.beg + (t->data ? ggml_nbytes(t) : 0);
-    return r;
-}
-
-static bool ggml_cuda_ranges_overlap(const ggml_cuda_byte_range & a, const ggml_cuda_byte_range & b) {
-    return a.beg < a.end && b.beg < b.end && a.beg < b.end && b.beg < a.end;
-}
-
 // match gated_delta_net + the strided cpy that scatters its state snapshots into the cache
 // (slot i -> rollback group i, slot 0 newest), so the kernel can write them and skip the cpy.
 static int ggml_cuda_try_gdn_cache_fusion(

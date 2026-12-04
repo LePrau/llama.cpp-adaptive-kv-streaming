@@ -203,6 +203,21 @@ llama-cli  -m model.gguf -ctk PTQ1_0 -p "..."          # generation smoke test
     (`-Wswitch` warning on host). Added `case matrix_q_pq2_0_ordered: break;` —
     verified correct: `ggml_cuda_mul_mat_pq2_0_ordered` quantizes src1 into its
     own `ggml_cuda_pool_alloc` (no op workspace), so no workspace bytes needed.
+13. `ggml/src/ggml-cuda/set-rows.cu:341` — Paul's Barricade failure at 80/536:
+    the auto-merged `GGML_TYPE_PQ2_0M` call site used prism's 4-arg form
+    `set_rows_cuda_quant<idx_t, block_pq2_0m, QK_PQ2_0, func>` but the FORK
+    template has 5 template params (`src_t` added for bf16 support; prism's
+    template hardcodes `float`) → `128` (QK_PQ2_0) landed in the `block_type` slot
+    → "no instance of function template matches". Fixed: added the missing
+    explicit `src_t`, matching all 7 sibling call sites. Verified in-VM: error
+    gone, TU errors 27 → 5 (all known FPs).
+14. `ggml/src/ggml-cuda/ggml-cuda.cu` — orphaned prism definitions
+    `ggml_cuda_byte_range` / `ggml_cuda_tensor_range` / `ggml_cuda_ranges_overlap`
+    (auto-merged as a pure addition): all 11 prism call sites live in prism's
+    `gdn_conv_match` / `try_mmvf_pair` implementations, which the merge correctly
+    replaced with the FORK versions (fork's `check_fusion_memory_ranges` and the
+    fused-matching fns don't use them) → dead statics, 2× nvcc #177-D
+    "declared but never referenced" on host. Removed (zero functional change).
 
 ## 3. VM image status
 
@@ -244,13 +259,22 @@ llama-cli  -m model.gguf -ctk PTQ1_0 -p "..."          # generation smoke test
   `/workspace/tmp/cuda-semantic-sweep.sh`, log `/workspace/tmp/cuda-semantic.log` —
   340/345 files show errors, **all classified**: ~1900 `<<<` launch-syntax errors
   (incl. `common.cuh:1854` in every TU); stub gaps (`__builtin_assume`, `__expf`,
-  `__isnanf`, `rsqrtf`, `__host__`, same-type `min` template, device-fn-ptr →
-  `const void*` — nvcc extensions); sweep-config gaps (`GGML_CUDA_FA_*` macros are
-  CMake `-D` defines, absent here; `cub/cub.cuh` + `cuda/std/type_traits` live under
-  the drop's `cccl/`, not on `-I`); cascades from the above. **Exactly one real
-  defect found: the cp-async.cuh redefinition (item 11)** — the sweep caught it in
-  `mmq-few.cu` (5× "redefinition of"), validating the method against both of Paul's
-  Barricade errors (orphan `#endif` caught by the `-E` tier, `mmq_args` by this tier).
+  `__isnanf`, `rsqrtf`, `__host__`, device-fn-ptr → `const void*` — nvcc
+  extensions); sweep-config gaps (`GGML_CUDA_FA_*` macros are CMake `-D` defines,
+  absent here; `cub/cub.cuh` + `cuda/std/type_traits` live under the drop's
+  `cccl/`, not on `-I`); cascades from the above.
+  **⚠ Method correction (2026-12-03, after Paul's build hit the set-rows error,
+  item 13): the first sweep driver truncated per-file stderr at `head -60`**, so
+  files with many errors lost their LATE errors — the set-rows.cu
+  template-mismatch error sat in the truncated tail (direct run: 27 errors incl.
+  the real one; log had only 7, all FPs). Driver fixed (all `error:` lines
+  recorded, no truncation) + stub `min`/`max` extended to heterogeneous types
+  (CUDA's global min/max promote; kills the cpy-utils.cuh FP class) →
+  **sweep re-running** (same log path; expect higher true counts + possibly more
+  real defects). Real defects found overall: cp-async redefinition (item 11,
+  sweep-caught), mmq_args (item 10, targeted-check-caught), set-rows call arity
+  (item 13, Paul's nvcc — missed by the first sweep due to the truncation bug),
+  orphaned tensor_range defs (item 14, host-build warnings).
 - **Fixed — host build blocker #1 (Barricade nvcc error "unbeendetes #else"
   at `ggml-cuda.cu:4764`):** `ggml_cuda_topk_moe_group_fusion` — the auto-merge
   took prism's `#if defined(GGML_USE_HIP) ... #else` wrapper but fork's function
