@@ -9451,6 +9451,9 @@ static ggml_backend_operator_workspace_status ggml_cuda_operator_workspace_query
             case ggml_cuda_matmul_route::matrix_q_few:
                 if (!ggml_cuda_mmq_few_workspace_plan(a,b,nullptr,next)) return status::unsupported;
                 break;
+            case ggml_cuda_matmul_route::matrix_q_pq2_0_ordered:
+                // kernel quantizes src1 into its own pool allocation; no op workspace needed
+                break;
             case ggml_cuda_matmul_route::matrix_fp8:return status::unsupported;
             case ggml_cuda_matmul_route::cublas: {
                 const auto type=ggml_cuda_cublas_compute_type(a,b,op,caps.cc,ggml_cuda_info().devices[ctx.device].prefer_fp32_acc);

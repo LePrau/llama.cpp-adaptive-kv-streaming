@@ -191,6 +191,18 @@ llama-cli  -m model.gguf -ctk PTQ1_0 -p "..."          # generation smoke test
     GGML_CUDA_CC_DGX_SPARK 1210` alias in `common.cuh`. Verified by the full-TU
     semantic check below — 100 % of remaining errors are `<<<` launch-syntax
     FPs (see §3).
+11. `ggml/src/ggml-cuda/cp-async.cuh` — no include guard, included twice in the
+    `mmq-few.cu` TU: directly (line 2) and transitively
+    (`quantize.cuh → mmq.cuh → cp-async.cuh` — the `mmq.cuh` include is prism's;
+    fork's `mmq.cuh` doesn't have it, so the fork never hit the double include).
+    Host build failed at step 63/536 with 5× "already defined". Fixed: added
+    `#ifndef GGML_CUDA_CP_ASYNC_CUH` guard (zero semantic change).
+12. `ggml/src/ggml-cuda/ggml-cuda.cu` workspace-query switch — the prism
+    `matrix_q_pq2_0_ordered` route (enum + dispatch ported in the merge) had no
+    case in the fork-only `ggml_cuda_operator_workspace_query_context` switch
+    (`-Wswitch` warning on host). Added `case matrix_q_pq2_0_ordered: break;` —
+    verified correct: `ggml_cuda_mul_mat_pq2_0_ordered` quantizes src1 into its
+    own `ggml_cuda_pool_alloc` (no op workspace), so no workspace bytes needed.
 
 ## 3. VM image status
 
@@ -228,8 +240,17 @@ llama-cli  -m model.gguf -ctk PTQ1_0 -p "..."          # generation smoke test
   in every TU); plus 2 `-Wreturn-type` warnings (`__CUDA_ARCH__`-guarded
   bodies skipped in host mode). NOT a substitute for nvcc (no codegen/PTX/
   register checks). Baseline measured: `mmq.cu` = 17 errors, 100 % launch
-  syntax. Full 345-file sweep: driver `/workspace/tmp/cuda-semantic-sweep.sh`,
-  log `/workspace/tmp/cuda-semantic.log` (background at 2026-12-03).
+  syntax. **Full 345-file sweep done (2026-12-03, 46 min):** driver
+  `/workspace/tmp/cuda-semantic-sweep.sh`, log `/workspace/tmp/cuda-semantic.log` —
+  340/345 files show errors, **all classified**: ~1900 `<<<` launch-syntax errors
+  (incl. `common.cuh:1854` in every TU); stub gaps (`__builtin_assume`, `__expf`,
+  `__isnanf`, `rsqrtf`, `__host__`, same-type `min` template, device-fn-ptr →
+  `const void*` — nvcc extensions); sweep-config gaps (`GGML_CUDA_FA_*` macros are
+  CMake `-D` defines, absent here; `cub/cub.cuh` + `cuda/std/type_traits` live under
+  the drop's `cccl/`, not on `-I`); cascades from the above. **Exactly one real
+  defect found: the cp-async.cuh redefinition (item 11)** — the sweep caught it in
+  `mmq-few.cu` (5× "redefinition of"), validating the method against both of Paul's
+  Barricade errors (orphan `#endif` caught by the `-E` tier, `mmq_args` by this tier).
 - **Fixed — host build blocker #1 (Barricade nvcc error "unbeendetes #else"
   at `ggml-cuda.cu:4764`):** `ggml_cuda_topk_moe_group_fusion` — the auto-merge
   took prism's `#if defined(GGML_USE_HIP) ... #else` wrapper but fork's function

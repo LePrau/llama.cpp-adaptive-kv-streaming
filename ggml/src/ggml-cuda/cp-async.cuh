@@ -1,4 +1,6 @@
 // Simplified API for asynchronous data loading.
+#ifndef GGML_CUDA_CP_ASYNC_CUH
+#define GGML_CUDA_CP_ASYNC_CUH
 
 #include "common.cuh"
 
@@ -75,3 +77,5 @@ static __device__ __forceinline__ void cp_async_wait_group() {
     NO_DEVICE_CODE;
 #endif // CP_ASYNC_AVAILABLE
 }
+
+#endif // GGML_CUDA_CP_ASYNC_CUH
