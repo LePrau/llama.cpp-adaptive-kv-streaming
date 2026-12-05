@@ -36,7 +36,7 @@
 
 #include "common.cuh"
 #include "unary.cuh"
-// cp-async.cuh (no include guard) is included by mmq.cuh before this header
+// cp-async.cuh is included by mmq.cuh before this header (include-order dependency)
 
 #include <cstdint>
 

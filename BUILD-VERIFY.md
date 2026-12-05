@@ -270,8 +270,19 @@ llama-cli  -m model.gguf -ctk PTQ1_0 -p "..."          # generation smoke test
   the real one; log had only 7, all FPs). Driver fixed (all `error:` lines
   recorded, no truncation) + stub `min`/`max` extended to heterogeneous types
   (CUDA's global min/max promote; kills the cpy-utils.cuh FP class) →
-  **sweep re-running** (same log path; expect higher true counts + possibly more
-  real defects). Real defects found overall: cp-async redefinition (item 11,
+  **Round 3 done (2026-12-05, 27 min, no truncation): 345 files, 342 FAIL
+  blocks, 6731 error lines — every error classified into the known FP classes
+  above, or standalone-`.cuh`-wrapper include-order artifacts (verified against
+  the consuming TUs): `fattn-tile-scratch.cuh` (getters defined at
+  `fattn-tile.cuh:348/364`, before its include at :1456); `fattn-mma-span.cuh`
+  (`swizzle` is a free fn in `namespace ggml_cuda_mma` in `mma.cuh`, made
+  visible by `using namespace ggml_cuda_mma;` at `fattn-mma-f16.cuh:6`, before
+  its include at :526); `mmq-pq2-j128.cuh` (`mmq_args` at `mmq.cuh:1584`
+  precedes its include at :1610; `cp-async.cuh` at `mmq.cuh:5` — dependency
+  documented in the header itself). Zero new real defects; items 11–14
+  confirmed not recurring (0 redefinition errors, 0 `set_rows_cuda_quant`
+  errors in the full log). Real defects found overall: cp-async redefinition
+  (item 11,
   sweep-caught), mmq_args (item 10, targeted-check-caught), set-rows call arity
   (item 13, Paul's nvcc — missed by the first sweep due to the truncation bug),
   orphaned tensor_range defs (item 14, host-build warnings).
