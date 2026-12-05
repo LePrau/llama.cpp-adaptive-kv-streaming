@@ -111,6 +111,14 @@ ninja -C build-cpu -j"$(nproc)"
 
 ### 2.3 Tests
 
+**Acceptance tests (Paul, 2026-12-05) — first priority of the Barricade
+evaluation session:**
+1. **Loading the Bonsai model (and sending requests) works.**
+2. **Using more than 32k context works** — only possible if KV streaming
+   actually engages: the 10 GB 3080 cannot hold >32k of f16 KV cache, so a
+   successful long-context run is functional proof of the fork's KV
+   streaming.
+
 | Binary | What it covers |
 |---|---|
 | `build/tests/test-backend-ops` | GGML op suite: Gated-Delta-Net cases (fork signature), flash-attn precision sweep (type_KV now includes `GGML_TYPE_PQ2_0M`), mul_mat_id/fusion |
