@@ -1881,24 +1881,8 @@ extern DECL_MMQ_CASE_W4A4(GGML_TYPE_NVFP4);
 // -------------------------------------------------------------------------------------------------------------------------
 
 void ggml_cuda_mul_mat_q(
-        ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids,
-        ggml_tensor * dst, const ggml_tensor * gate = nullptr,
-        const ggml_tensor * norm_weight = nullptr, const ggml_tensor * norm_scale = nullptr,
-        void * external_q8 = nullptr, bool quantize_external = true,
-        const float * external_norm_scale = nullptr,
-        const ggml_cuda_mm_fusion_args_host * fusion = nullptr);
-
-size_t ggml_cuda_mul_mat_q_q8_size(const ggml_tensor * src0, const ggml_tensor * src1);
-
-void ggml_cuda_mul_mat_q_fused_two(
-        ggml_backend_cuda_context & ctx,
-        const ggml_tensor * src0_a, const ggml_tensor * src0_b, const ggml_tensor * src1,
-        ggml_tensor * dst_a, ggml_tensor * dst_b,
-        const ggml_tensor * norm_weight, const float * norm_scale);
-
-void ggml_cuda_mul_mat_q(
         ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst,
-        const ggml_cuda_mm_fusion_args_host * fusion);
+        const ggml_cuda_mm_fusion_args_host * fusion = nullptr);
 
 bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t n_experts);
 

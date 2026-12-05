@@ -24,7 +24,7 @@ void quantize_row_q8_1_cuda(
         int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3, cudaStream_t stream);
 
 // Hadamard transform (width n, optional per-element signs, scale 1/sqrt(n)) + q8_1 quantization in one
-// kernel (ggml_cuda_fwht_q8). x holds ncols contiguous rows of ne00 elements; ne0 is the padded row
+// kernel (fwht_quantize_q8_1). x holds ncols contiguous rows of ne00 elements; ne0 is the padded row
 // width the consuming mat-vec expects (pad blocks are written as zeros).
 bool ggml_cuda_fwht_quantize_supported(int n, int64_t ne00);
 void fwht_quantize_row_q8_1_cuda(

@@ -218,6 +218,49 @@ llama-cli  -m model.gguf -ctk PTQ1_0 -p "..."          # generation smoke test
     replaced with the FORK versions (fork's `check_fusion_memory_ranges` and the
     fused-matching fns don't use them) → dead statics, 2× nvcc #177-D
     "declared but never referenced" on host. Removed (zero functional change).
+15. **PRISM fused-op feature family — link failure at Barricade (build step
+    21/64, `bin/llama-batched` link):** ~26 undefined refs to 14 symbols
+    (`ggml_cuda_mul_mat_q` 12-arg overload, `ggml_cuda_mul_mat_q_q8_size`,
+    `ggml_cuda_mul_mat_q_fused_two`, `ggml_cuda_op_add_rms_norm_fused` /
+    `_scale_fused` / `_fwht_fused`, `ggml_cuda_add_rms_norm_fwht_supported`,
+    `ggml_cuda_op_rms_norm_scale_mul_fused`, `ggml_cuda_op_tail_fused` /
+    `_exact` / `_verify_cmp` / `_verify_cmp_q8`, `ggml_cuda_op_fwht_signed`,
+    `ggml_cuda_fwht_quantize_mmq_d4`). Root cause: a whole PRISM performance
+    feature family (fused add/rms-norm/FWHT variants, Gemma-4 tail fusion,
+    Bonsai-2 lookahead, GLU-FWHT MMQ, GB10 shared-q8/virtual-rms, MoE EP
+    tail-verify hooks, `is_exact_alias` overlap handling) auto-imported
+    into the fork tree: (a) 2 PRISM-only static fns
+    (`ggml_cuda_try_glu_fwht_mmq`, `ggml_cuda_try_fwht_q8`) + helpers
+    (`ggml_cuda_fwht_q8_uses` / `_find_uses`, `ggml_cuda_norm_fwht_q8_*`,
+    `ggml_cuda_hadamard_feeds_ptq1`, `ggml_cuda_tail_verify_pending`) in
+    `ggml-cuda.cu`; (b) PRISM call-site hunks inside FORK fns
+    (`ggml_cuda_mul_mat` / `mul_mat_id` / `try_fuse` /
+    `graph_evaluate_and_capture`); (c) PRISM declarations auto-merged as pure
+    additions into `mmq.cuh` (12-arg `mul_mat_q` decl — which silently
+    re-bound the fork's 5-arg call sites to the undefined overload), `norm.cuh`
+    (9 decls), `fwht.cuh` (2 decls), `common.cuh` (`ggml_cuda_fwht_q8` /
+    `ggml_cuda_fwht_q8_context` + ctx member + accessor); (d) a PRISM
+    `pre_q8` fast-path branch in `mmvq.cu`'s q8_1 quantize path. NO
+    definitions of the family existed in the merged tree (fork had 0 refs) →
+    every ref was undefined. **Fix: excised the family** (23 line ranges in
+    `ggml-cuda.cu` incl. both try-fns, the `is_exact_alias`/`allow_exact_alias`
+    signature params, the pool-block, the four try-fuse family blocks, the
+    tail-verify dispatch, the GB10 teardown loop; `mmq.cuh` 12-arg/q8_size/
+    fused_two decls removed + fork's 6-arg decl's `= nullptr` default restored;
+    `norm.cuh` reverted to fork; `fwht.cuh` 2 decls removed; `common.cuh` struct
+    + member + accessor removed; `mmvq.cu` `pre_q8` branch removed — the
+    y_layout/PTQ1 padding machinery around it is kept prism KV-quant code).
+    **Kept (verified complete, all called symbols defined):** the standalone
+    `fwht_quantize_*` feature in `quantize.cu` (self-contained; its only
+    caller was the excised `op_fwht_signed` dispatcher → harmless dead code),
+    the FWHT butterfly template + `ggml_cuda_fwht_block_threads` in `fwht.cuh`
+    (used by `quantize.cu`), the `GGML_CUDA_Q8_1_MMQ_D4` enum (0 refs, harmless),
+    and Tier-2 auto-imported perf features: MoE-EP + MoE-reduce
+    (`moe-reduce.cu`, `moe-weighted-reduction.cu`), GB10 dual-rms / virtual-rms
+    (`ggml_cuda_op_dual_rms_q8` / `virtual_rms_q8`), `g_ggml_cuda_l2_hint`,
+    `GGML_CUDA_CC_DGX_SPARK` users, `ggml_cuda_op_timing`, `ggml_cuda_cpy_*`
+    batched helpers. Verified in-VM: full-tree dangle scan for all family
+    symbols = 0; no-truncation semantic sweep round 4 re-run as final gate.
 
 ## 3. VM image status
 
@@ -286,6 +329,12 @@ llama-cli  -m model.gguf -ctk PTQ1_0 -p "..."          # generation smoke test
   sweep-caught), mmq_args (item 10, targeted-check-caught), set-rows call arity
   (item 13, Paul's nvcc — missed by the first sweep due to the truncation bug),
   orphaned tensor_range defs (item 14, host-build warnings).
+  **Round 4 done (2026-12-05, 33 min 51 s, after the item-15 excision): 345
+  files, 342 FAIL blocks, 6728 error lines — all 206 unique error messages map
+  onto the exact same FP classes as round 3 (counts within ±3 of round 3
+  throughout); zero new real defects; zero occurrences of any excised-family
+  symbol in the log. The no-truncation sweep is the final in-VM gate for the
+  link fix — host nvcc re-link is the remaining verification.**
 - **Fixed — host build blocker #1 (Barricade nvcc error "unbeendetes #else"
   at `ggml-cuda.cu:4764`):** `ggml_cuda_topk_moe_group_fusion` — the auto-merge
   took prism's `#if defined(GGML_USE_HIP) ... #else` wrapper but fork's function

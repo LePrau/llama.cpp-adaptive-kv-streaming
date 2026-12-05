@@ -45,6 +45,8 @@ Status (2026-12-05, UTC): host build running overnight on Barricade (`-j1` +
 | `7f5d40269` | `set-rows.cu` PQ2_0M call arity + orphaned prism `tensor_range` defs (fixes 13–14) |
 | `4c7ece8f6` | BUILD-VERIFY sweep round-3 verdict + stale comment fix |
 
+→ next: PRISM fused-op family excision (fix 15) — hash in `git log` / CURRENT_TASK.md.
+
 ## 4. Merge damage found & fixed
 
 Auto-merge damage came in six recurring classes:
@@ -60,9 +62,16 @@ Auto-merge damage came in six recurring classes:
 header missing an include guard, hit by a new include path (`cp-async.cuh`
 double-included in the `mmq-few.cu` TU); (f) missing enum case in a fork-only
 switch after prism's enum growth (`matrix_q_pq2_0_ordered` in the
-workspace-query switch).
+workspace-query switch); (g) **a complete PRISM feature family auto-imported
+without its implementation** — the fused add/rms-norm/FWHT ops, Gemma-4 tail
+fusion, Bonsai-2 lookahead, GLU-FWHT MMQ, GB10 shared-q8 / virtual-rms, and
+MoE-EP tail-verify hooks: call sites and declarations merged into fork files
+while the fork had zero references to the family → 26 undefined refs to 14
+symbols at the `llama-batched` link; the 12-arg `ggml_cuda_mul_mat_q` decl in
+`mmq.cuh` additionally re-bound the fork's 5-arg call sites to the undefined
+overload silently.
 
-**14 fixes total** — file-by-file detail, causes, and in-VM verification:
+**15 fixes total** — file-by-file detail, causes, and in-VM verification:
 [BUILD-VERIFY.md §2.6](BUILD-VERIFY.md).
 
 ## 5. Verification status
@@ -99,13 +108,23 @@ workspace-query switch).
 - OOM: nvcc `cicc` killed by the OOM killer on
   `kv-stream-mma-runtime-1-8.cu` — the known ~40 GB RAM hotspot, not a code
   defect. Mitigated: `-j1` + host swap (measured 31 GB RAM / 71 GB swap).
-- Build running overnight (2026-12-05).
+- **Link failure** (build step 21/64, `bin/llama-batched`): ~26 undefined refs
+  to 14 symbols — the PRISM fused-op feature family auto-imported without its
+  definitions (damage class (g), fix 15; BUILD-VERIFY §2.6 item 15). All CUDA
+  compile stages had passed; the fix excises the family (fork behavior
+  restored), keeping the self-contained Tier-2 perf features (MoE-EP,
+  MoE-reduce, GB10 dual/virtual-rms, L2-hint, op-timing, batched-cpy) and the
+  prism KV-quant machinery. Fix committed in-repo; push pending.
+- Build running overnight (2026-12-05); resumes past the link after pull +
+  push of the fix.
 
 ## 6. Remaining (host side)
 
-1. Finish the Barricade build (`-j1` + swap); any new nvcc error gets the same
-   triage treatment (per-file diff vs fork, `#if`/brace balance, symbol-dangle
-   grep, targeted in-VM check, BUILD-VERIFY item, commit).
+1. Finish the Barricade build: push the fix-15 commit → pull → `ninja`
+   resumes (rebuilds the changed CUDA TUs, re-links `llama-batched`); `-j1`
+   + swap. Any new error gets the same triage treatment (per-file diff vs
+   fork, `#if`/brace balance, symbol-dangle grep, targeted in-VM check,
+   BUILD-VERIFY item, commit).
 2. Tests per [BUILD-VERIFY §2.3](BUILD-VERIFY.md) (incl. `test-backend-ops`).
 3. Feature runs per §2.4/§2.5: Bonsai quant round-trip, `-ctk` KV-quant runs,
    `--kv-mean-center` (requires `--cache-type-k q4_0`).
