@@ -261,6 +261,14 @@ llama-cli  -m model.gguf -ctk PTQ1_0 -p "..."          # generation smoke test
     `GGML_CUDA_CC_DGX_SPARK` users, `ggml_cuda_op_timing`, `ggml_cuda_cpy_*`
     batched helpers. Verified in-VM: full-tree dangle scan for all family
     symbols = 0; no-truncation semantic sweep round 4 re-run as final gate.
+    **Follow-up (Barricade rebuild warning):** `-Wunused-parameter 'ids'` at
+    `quantize.cu:881` = the merge dropped prism's `GGML_ASSERT(!ids);` guard
+    line in `quantize_row_q8_1_cuda` (fork had no `ids` param at all; prism
+    has param + assert — the row-quant path never does MoE id remap, the mmq
+    path does). Contract verified held: both merged call sites
+    (`ggml-cuda.cu:2934`, `mmvq.cu:2171`) pass `nullptr`; merged kernel
+    `quantize_q8_1` takes no ids. Assert restored (warning-only fix —
+    harmless to the in-flight build: Release compiles the assert out).
 
 ## 3. VM image status
 
