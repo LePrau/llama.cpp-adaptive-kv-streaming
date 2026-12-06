@@ -73,7 +73,7 @@ Measured working flags (2026-12-03, CMake cross-checked vs the fork):
 **RTX 3080 (sm_86, Barricade) — from inside the repo:**
 ```sh
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF \
-      -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTECTURES=86 \
+      -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86 \
       -DGGML_CUDA_FA_QUANTS="q8_0-q4_0,q8_0-q8_0,q4_0-q4_0,pq2_0m-f16,pq2_0m-pq2_0m,q4_0-pq2_0m" \
       -DLLAMA_BUILD_TESTS=OFF -DLLAMA_USE_PREBUILT_UI=OFF .
 ninja -C build -j4   # cap -j (nvcc hotspot); swap on
@@ -82,7 +82,20 @@ The three `pq2_0m-*` entries make `-ctk PQ2_0M -fa on` work (K=pq2_0m with
 V=f16/pq2_0m/q4_0); trim to just `pq2_0m-f16` to save nvcc time if desired.
 
 **RTX 5060 Ti (sm_120, Qube):** same command with
-`-DCMAKE_CUDA_ARCHITECTECTURES=120` (needs CUDA 12.8+).
+`-DCMAKE_CUDA_ARCHITECTURES=120` (needs CUDA 12.8+).
+
+**Memory-aware split build — `build-safe.sh` (repo root):** the measured
+hotspot above (six `kv-stream-mma-runtime-*.cu` TUs, ~40 GB peak cicc each)
+makes a naive `ninja -jN` build risky. `./build-safe.sh` gates on
+available RAM+swap (abort unless `--accept-risk`), picks the max affordable
+`-j`, auto-detects the heavy MMA-runtime object targets, and builds in
+three sequential steps: (1) all other object files parallel, (2) the heavy
+objects forced `-j1`, (3) libraries/links parallel. The architecture is a
+parameter (`--arch 86|120|…`), never hardcoded. On a Barricade-scale box
+the split build should land well under the 12 h serial baseline (heavy
+phase ≈7.5 h + parallel remainder). Expect on the Qube: the RAM gate is
+conservative there (ZFS ARC is outside `free`'s accounting) —
+`--accept-risk` + a swap file is the known-good combination.
 
 **Fallbacks:** tests via a second configure `-DLLAMA_BUILD_TESTS=ON -B
 build-tests` (builds the 5 new prism tests + fork suite); if a pre-12.8
