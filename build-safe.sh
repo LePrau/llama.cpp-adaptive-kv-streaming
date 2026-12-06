@@ -152,13 +152,19 @@ else
 fi
 
 # ---- discover targets -------------------------------------------------------
-tmp_targets=$(mktemp)
-trap 'rm -f "$tmp_targets"' EXIT
-"$NINJA" -C "$BUILD_DIR" -t targets > "$tmp_targets"
-mapfile -t targets < "$tmp_targets"
+# Object edges in CMake's build.ninja look like:
+#   build <dir>/CMakeFiles/<lib>.dir/<src>.cu.o: <rule> <src> ...
+# (one output per object edge). We parse build.ninja directly: `ninja -t
+# targets` prints 'target: rule' lines AND lists only outputs that no other
+# edge consumes — in a CMake build that excludes every .o file (each is
+# consumed by its library's link edge), so it would find none of them.
+tmp_objs=$(mktemp)
+trap 'rm -f "$tmp_objs"' EXIT
+grep -E '^build ' "$BUILD_DIR/build.ninja" > "$tmp_objs"
 heavy=()
 light=()
-for t in "${targets[@]}"; do
+while IFS= read -r line; do
+  t="${line#build }"; t="${t%%:*}"   # output path (object edges: single output)
   case "$t" in
     *.o|*.obj) ;;
     *) continue ;;
@@ -168,7 +174,7 @@ for t in "${targets[@]}"; do
   else
     light+=("$t")
   fi
-done
+done < "$tmp_objs"
 [ ${#heavy[@]} -gt 0 ] || die "no heavy object targets matched '${HEAVY_PATTERN}' — CPU-only configure? wrong --heavy-pattern?"
 [ ${#light[@]} -gt 0 ] || die "no light object targets found — unexpected"
 
