@@ -1,7 +1,9 @@
 # MERGE-REPORT.md — KV-streaming fork + prism KV-quant merge
 
-Status (2026-12-05, UTC): host build running overnight on Barricade (`-j1` +
-71 GB swap); host tests pending. Full detail in [BUILD-VERIFY.md](BUILD-VERIFY.md).
+Status (2026-12-06, UTC): host build **succeeded** on Barricade (2026-12-06
+03:13 UTC); Bonsai evaluation in progress; upstream troed-fork sync merged in
+(2026-12-06, PR-ready); host tests pending. Full detail in
+[BUILD-VERIFY.md](BUILD-VERIFY.md).
 
 ## 1. What was merged
 
@@ -17,6 +19,13 @@ Status (2026-12-05, UTC): host build running overnight on Barricade (`-j1` +
   - CPU + CUDA kernels (quantize/dequantize, vecdot, mmq) for the new types,
     gguf type registration, `--kv-mean-center` (arg.cpp flag + common wiring +
     `docs/kv-mean-center.md`; requires `--cache-type-k q4_0`).
+- **Upstream sync (2026-12-06):** troed's fork branch `fuss` advanced
+  `20cfeef5b` → `0a06f3c06` (PR #33: Raymond's adaptive-kv-stream-v3 "page
+  attention" — SM120 page-addressed grouped attention, Q8V8/Q4V4 direct page
+  attention, kernel preflight before arena admission, multi-slot throughput
+  fixes; 104 files). Merged into this branch (`f96c4eafd`); exactly 2
+  mechanical conflicts, both resolved (BUILD-VERIFY §2.6 item 16). This branch
+  is PR-ready against troed's fork (GitHub fork + PR to follow).
 - **Out of scope (per decision):** MTP — together with prism's
   dspark-drafter, GDN-replay, and unrelated upstream-era picks.
 - **Target GPUs:** RTX 5060 Ti (Qube, sm_120) + RTX 3080 10 GB (Barricade, sm_86).
@@ -44,8 +53,12 @@ Status (2026-12-05, UTC): host build running overnight on Barricade (`-j1` +
 | `5d3ac3683` | `cp-async.cuh` include guard + `pq2_0_ordered` workspace case (fixes 11–12) |
 | `7f5d40269` | `set-rows.cu` PQ2_0M call arity + orphaned prism `tensor_range` defs (fixes 13–14) |
 | `4c7ece8f6` | BUILD-VERIFY sweep round-3 verdict + stale comment fix |
-
-→ next: PRISM fused-op family excision (fix 15) — hash in `git log` / CURRENT_TASK.md.
+| `b9257fab7` | MERGE-REPORT.md | 
+| `bd966482f` | fix 15: PRISM fused-op family excision |
+| `6b5b6b80f` | fix 15b: restore prism `GGML_ASSERT(!ids)` guard |
+| `ab5e3d174` | BUILD-VERIFY: measured Barricade build times |
+| `016f5d01c` | `build-safe.sh` memory-gated split build |
+| `f96c4eafd` | merge upstream troed fork `fuss` @ `0a06f3c06` (PR #33) |
 
 ## 4. Merge damage found & fixed
 
@@ -114,18 +127,23 @@ overload silently.
   compile stages had passed; the fix excises the family (fork behavior
   restored), keeping the self-contained Tier-2 perf features (MoE-EP,
   MoE-reduce, GB10 dual/virtual-rms, L2-hint, op-timing, batched-cpy) and the
-  prism KV-quant machinery. Fix committed in-repo; push pending.
-- Build running overnight (2026-12-05); resumes past the link after pull +
-  push of the fix.
+  prism KV-quant machinery.
+- **Build succeeded 2026-12-06 03:13 UTC** (final 248-target run after the
+  fix-15 pull, `-j1` + 71 GB swap). Measured clean-build time ≈ 12 h serial;
+  the six `kv-stream-mma-runtime-*.cu` TUs ≈ 64 % of it (BUILD-VERIFY §2.1).
+  Future builds: `./build-safe.sh` (memory-gated split build, `--arch`
+  parameterized).
 
 ## 6. Remaining (host side)
 
-1. Finish the Barricade build: push the fix-15 commit → pull → `ninja`
-   resumes (rebuilds the changed CUDA TUs, re-links `llama-batched`); `-j1`
-   + swap. Any new error gets the same triage treatment (per-file diff vs
-   fork, `#if`/brace balance, symbol-dangle grep, targeted in-VM check,
-   BUILD-VERIFY item, commit).
+1. **Bonsai evaluation on Barricade** (in progress): acceptance = (a) model
+   load + requests work, (b) >32k context works (requires KV streaming to
+   engage — the 10 GB 3080 cannot hold >32k f16 KV). Then the KV-quant
+   specifics: `-ctk` KV-quant runs, `--kv-mean-center` (requires
+   `--cache-type-k q4_0`).
 2. Tests per [BUILD-VERIFY §2.3](BUILD-VERIFY.md) (incl. `test-backend-ops`).
-3. Feature runs per §2.4/§2.5: Bonsai quant round-trip, `-ctk` KV-quant runs,
-   `--kv-mean-center` (requires `--cache-type-k q4_0`).
-4. RTX 5060 Ti (Qube) build: sm_120 variant of the §2.1 command.
+3. **Upstream merge verification + push:** after the in-VM round-5 semantic
+   sweep, Paul pushes the tip → GitHub fork of troed → PR.
+4. RTX 5060 Ti (Qube) build: plan is to build sm_120 on Barricade
+   (`./build-safe.sh --arch 120 --build-dir build-120`) and copy the binaries
+   to the Qube (avoids crash risk on the Qube).

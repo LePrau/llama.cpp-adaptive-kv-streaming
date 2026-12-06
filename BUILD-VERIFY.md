@@ -88,7 +88,10 @@ V=f16/pq2_0m/q4_0); trim to just `pq2_0m-f16` to save nvcc time if desired.
 hotspot above (six `kv-stream-mma-runtime-*.cu` TUs, ~40 GB peak cicc each)
 makes a naive `ninja -jN` build risky. `./build-safe.sh` gates on
 available RAM+swap (abort unless `--accept-risk`), picks the max affordable
-`-j`, auto-detects the heavy MMA-runtime object targets, and builds in
+`-j`, auto-detects the heavy MMA-runtime object targets (by parsing the
+object edges in `$BUILD_DIR/build.ninja` — `ninja -t targets` would find none
+of them: it lists only outputs no other edge consumes, and every object file
+is consumed by its library's link edge), and builds in
 three sequential steps: (1) all other object files parallel, (2) the heavy
 objects forced `-j1`, (3) libraries/links parallel. The architecture is a
 parameter (`--arch 86|120|…`), never hardcoded. On a Barricade-scale box
@@ -308,6 +311,33 @@ llama-cli  -m model.gguf -ctk PTQ1_0 -p "..."          # generation smoke test
     (`ggml-cuda.cu:2934`, `mmvq.cu:2171`) pass `nullptr`; merged kernel
     `quantize_q8_1` takes no ids. Assert restored (warning-only fix —
     harmless to the in-flight build: Release compiles the assert out).
+16. **Upstream sync — merged troed fork `fuss` @ `0a06f3c06` (2026-12-06):**
+    23 new upstream commits (PR #33: Raymond's adaptive-kv-stream-v3 "page
+    attention" — SM120 page-addressed grouped attention, Q8V8/Q4V4 direct
+    page attention, quantized matmul kernel preflight before arena
+    admission, multi-slot throughput fixes, SWE benchmarks + docs; 104
+    files). Merge-base was exactly our fork base `20cfeef5b` (our side:
+    18 commits of prism merge + fixes + docs; their side: 23). 12 files
+    changed on both sides; 10 auto-merged cleanly; 2 content conflicts,
+    both mechanical:
+    (a) `mmq.cuh` — upstream renamed `extern DECL_MMQ_CASE(X)` →
+    `DECL_MMQ_CASE_EXTERN(X)` (the macro now also instantiates the new
+    `prepare_mul_mat_q<type,prec>` preflight template); resolved with the
+    upstream form + our 3 prism lines re-added (`PQ1_0`, `PQ2_0`, and
+    `PTQ1_0` under `#if !defined(GGML_USE_HIP)`).
+    (b) `quantize.cuh` — upstream inserted `bool prepare_quantize_row_q8_1_cuda();`
+    immediately after the decl we had rewritten (prism's `ids` +
+    `ggml_cuda_q8_1_layout` params) → kept both.
+    Verified in-VM: excised-family dangle scan = 0 (only the kept Tier-2
+    `op_timing` feature hits); all new upstream symbols have definitions in
+    the merged tree; `ggml_cuda_mmq_get_config` (`mmq.cuh:242`) handles the
+    PQ/PTQ types, so the new `prepare_*` preflight is fully active for the
+    prism types; the `template-instances/mmq-instance-*.cu` TUs use the same
+    macro and pick up the new instantiations; ggml-cuda CMake uses
+    `file(GLOB)` → the new `kv-stream-pages.cu`/`.cuh`/`-dispatch.cuh` are
+    auto-registered (as are the new `test-cuda-mmq-init` /
+    `test-kv-stream-pages` tests). No-truncation semantic sweep re-run as
+    final gate (348 files — see §3 round 5).
 
 ## 3. VM image status
 
