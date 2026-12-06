@@ -97,6 +97,24 @@ mmq / quantize / mul-mat family), producing ~10–12 MB per-quant-type objects
 and consider capping `-j` for the CUDA steps (CPU steps first, then CUDA);
 an overnight run is the plan.
 
+**Measured build time (Barricade, 2026-12-05/06, from `build/.ninja_log` v7,
+745 entries):**
+- **Clean from-scratch build ≈ 12 h serial** (sum over the 547 unique
+  commands, deduped by output+hash = 11.9 h; per Paul, the repeated steps from
+  the failed attempts add only minutes).
+- Final successful incremental run (248 targets after the fix-15 pull, `-j1`):
+  **8 h 24 min wall** (2026-12-05 18:50 → 2026-12-06 03:13 UTC); sum of
+  per-command durations equals the span → pure serial, no idle.
+- Hotspot = the fork KV-stream MMA runtime instantiations:
+  `kv-stream-mma-runtime-1-8.cu` **176.6 min**, `kv-stream-mma-runtime-4-2.cu`
+  **150.5 min**, `kv-stream-mma-runtime-2-8.cu` 40.6 min,
+  `kv-stream-mma-runtime-8-2.cu` 35.8 min, `kv-stream-mma-runtime-8-8.cu`
+  25.3 min, `kv-stream-mma-runtime-4-8.cu` 23.9 min — the six together ≈ 65 %
+  of a clean build. These are also the TUs behind the 40 GB cicc OOM: the
+  one crash in between was parallel nvcc instances eating the 71 GB swap.
+- **Planning number for the Qube sm_120 build: ≈ 12 h serial** (`-j1` +
+  swap, overnight slot).
+
 This is the first full **CUDA** configure + link of the merged tree — the
 part the VM checks cannot substitute for (the VM has already covered the CPU
 configure + partial link). Any configure error points at a CMakeLists/include
