@@ -42,6 +42,14 @@
 #                       cached value.
 #   --build-type TYPE   CMAKE_BUILD_TYPE (default: Release)
 #   --cmake-arg "..."   extra -D… define for a fresh configure (repeatable)
+#   --fa-quants LIST    GGML_CUDA_FA_QUANTS (default: the acceptance-tested
+#                       set "q8_0-q4_0,q8_0-q8_0,q4_0-q4_0,pq2_0m-f16,
+#                       pq2_0m-pq2_0m,q4_0-pq2_0m"; f16-f16 is always
+#                       compiled). Changing it on an existing build dir only
+#                       (re)compiles the affected fattn-vec-instance-*.cu
+#                       objects — never the heavy MMA runtimes, whose compile
+#                       lines carry no FA defines (verified: zero GGML_CUDA_FA
+#                       occurrences in build.ninja).
 #   --min-free-gb N     RAM+swap needed for the serial heavy phase (default
 #                       40 — the measured single-TU cicc peak)
 #   --job-peak-gb N     estimated RAM of one non-heavy TU (default 8); caps J
@@ -69,6 +77,7 @@ ARCH=""
 BUILD_TYPE="Release"
 MIN_FREE_GB=40
 JOB_PEAK_GB=8
+FA_QUANTS="q8_0-q4_0,q8_0-q8_0,q4_0-q4_0,pq2_0m-f16,pq2_0m-pq2_0m,q4_0-pq2_0m"
 MAX_J=0
 HEAVY_PATTERN='kv-stream-mma-runtime-[^/]*\.cu\.o$'
 ACCEPT_RISK=0
@@ -92,6 +101,7 @@ while [ $# -gt 0 ]; do
     --build-type)    BUILD_TYPE=${2:?}; shift 2 ;;
     --min-free-gb)   MIN_FREE_GB=${2:?}; shift 2 ;;
     --job-peak-gb)   JOB_PEAK_GB=${2:?}; shift 2 ;;
+    --fa-quants)     FA_QUANTS=${2:?}; shift 2 ;;
     --max-j)         MAX_J=${2:?}; shift 2 ;;
     --heavy-pattern) HEAVY_PATTERN=${2:?}; shift 2 ;;
     --ninja)         NINJA=${2:?}; shift 2 ;;
@@ -129,27 +139,31 @@ gate() {
   fi
 }
 
-# ---- configure (fresh build dirs only) -------------------------------------
+# ---- configure (always: cmake is idempotent — an unchanged cache yields an
+#      unchanged build.ninja, so re-running triggers no spurious rebuilds;
+#      this is what lets --fa-quants / --cmake-arg take effect on existing
+#      build dirs) -----------------------------------------------------------
 if [ ! -f "$BUILD_DIR/build.ninja" ]; then
   [ -n "$ARCH" ] || die "fresh build dir '${BUILD_DIR}': pass --arch (e.g. --arch 86)"
   info "configuring ${BUILD_DIR}/ (arch=${ARCH}, ${BUILD_TYPE})"
-  "$CMAKE" -B "$BUILD_DIR" -G Ninja \
-    -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
-    -DBUILD_SHARED_LIBS=OFF \
-    -DGGML_NATIVE=OFF \
-    -DGGML_CUDA=ON \
-    -DCMAKE_CUDA_ARCHITECTURES="$ARCH" \
-    -DLLAMA_BUILD_TESTS=OFF \
-    -DLLAMA_USE_PREBUILT_UI=OFF \
-    "${EXTRA_CMAKE[@]+"${EXTRA_CMAKE[@]}"}" \
-    .
 else
   if [ -n "$ARCH" ]; then
     cached=$(grep -m1 '^CMAKE_CUDA_ARCHITECTURES:' "$BUILD_DIR/CMakeCache.txt" | cut -d= -f2 || true)
     [ "$cached" = "$ARCH" ] || die "existing '${BUILD_DIR}' was configured for arch '${cached:-?}', you passed --arch ${ARCH} — use a different --build-dir or omit --arch"
   fi
-  info "reusing existing ${BUILD_DIR}/"
+  info "reconfiguring existing ${BUILD_DIR}/"
 fi
+"$CMAKE" -B "$BUILD_DIR" -G Ninja \
+  -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
+  -DBUILD_SHARED_LIBS=OFF \
+  -DGGML_NATIVE=OFF \
+  -DGGML_CUDA=ON \
+  ${ARCH:+-DCMAKE_CUDA_ARCHITECTURES="$ARCH"} \
+  -DGGML_CUDA_FA_QUANTS="$FA_QUANTS" \
+  -DLLAMA_BUILD_TESTS=OFF \
+  -DLLAMA_USE_PREBUILT_UI=OFF \
+  "${EXTRA_CMAKE[@]+"${EXTRA_CMAKE[@]}"}" \
+  .
 
 # ---- discover targets -------------------------------------------------------
 # Object edges in CMake's build.ninja look like:
