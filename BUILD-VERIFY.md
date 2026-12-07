@@ -113,6 +113,34 @@ mmq / quantize / mul-mat family), producing ~10–12 MB per-quant-type objects
 and consider capping `-j` for the CUDA steps (CPU steps first, then CUDA);
 an overnight run is the plan.
 
+**OOM diagnosis (merged sm_86 build, 2026-12-07, from Paul's dmesg OOM table
++ live /proc numbers):** the killed process was **ptxas** (not cicc), on
+`kv-stream-mma-runtime-1-8.cu` — it peaked at ~53.7 GiB (26.9 GiB RAM +
+26.8 GiB swap) of the box's 32 GiB. Swap layout: `zram0` 8 GiB @ prio 100
+(full at the moment) + `/dev/nvme1n1p2` 64 GiB @ prio 50 (42.7 GiB still free
+at kill time) → not a capacity failure, but a **rate race at the zram-full
+boundary** (reclaim had to land on NVMe slower than ptxas allocated RAM).
+Retry after freeing RAM passed → situational, not deterministic. Contingency
+for future heavy TUs (apply *before* the TU, not mid-build):
+`sudo swapon -p 200 /dev/nvme1n1p2 && sudo swapoff /dev/zram0` (drops zram
+from the hot path).
+
+**Heavy-TU compile options (added 2026-12-07; `--heavy-cuda-opts` in
+build-safe.sh):** default `--Ofast-compile=Imid
+-Xptxas=-O1,--allow-expensive-optimizations=false`, applied to the six MMA
+runtime objects only (per-file `COMPILE_OPTIONS`). Per the CUDA compiler
+driver doc 13.5: ptxas `-O` defaults to **3** (§4.2.9.1.19), and expensive
+optimizations ("maximum available resources (memory and compile-time)") are
+on by default for `-O >= 2` (§4.2.9.1.1) — so `-O1` switches them off (the
+explicit `false` is belt-and-braces); `-Ofast-compile` (§4.2.3.15) is the
+**device-side** fast-compile knob (levels `I0`/`Imin`/`Imid`/`Imax`, off by
+default; `Imid` = "balance compile time and runtime, disabling expensive
+optimizations") — nvcc's `-O` is host-only (§4.2.3.14), hence the separate
+`-Ofc`. A changed value rebuilds exactly the six heavy objects + relink
+(the options live in build.ninja; the generated sources are content-
+guarded). `--Ofast-compile` needs a nvcc that has the option (13.5 doc);
+on an older toolkit, drop the `-Ofc` part of the default.
+
 **Measured build time (Barricade, 2026-12-05/06, from `build/.ninja_log` v7,
 745 entries):**
 - **Clean from-scratch build ≈ 12 h serial** (sum over the 547 unique
@@ -140,14 +168,25 @@ architecture-dependent: the same TUs take ~25–177 min on sm_86 but ~4 min on
 sm_120a. The build also verifies both preflight fixes (`f6a98ba4e`,
 `0029db04a`) through real nvcc. Warnings: only upstream
 `mtmd-graph.h` deprecated-enum-conversion (ignore) and the expected offline
-UI-assets notice. Open: does the merged tree stay fast on sm_86 too (in
-progress — if it is, the speedup is upstream PR #33's; if not, it is
-arch-specific). Implication: sm_120 re-builds for the Qube are a ~36-min
-iteration, no overnight slot needed.
+UI-assets notice. Open question settled: **the merged tree is NOT fast on sm_86** — the
+sm_86 merged build (below) took ~6.9 h for the same six TUs, so the sm_120
+speedup is arch-specific, not upstream PR #33's doing. Implication:
+sm_120 re-builds for the Qube are a ~36-min iteration, no overnight slot
+needed.
 
-The first full **CUDA** build of the merged tree succeeded on sm_120
-(2026-12-07); the sm_86 rebuild of the merged tree was still running when
-this was written.
+**Measured build time (merged tree, sm_86, Barricade, 2026-12-07,
+`build-safe.sh`): step 2 total 25059 s ≈ 6.9 h** — includes one OOM-killed
+restart of `1-8` (diagnosis above); after the peak, swap usage dropped
+52 → 14 GiB, and the `4-2` peak (heaviest remaining TU) survived with ~19
+GiB headroom. Step 3 initially hit the RAM gate (86.7 GB available < 96.0
+GB needed), passed on the second run (-j10, link 15 s). Per-TU times for
+this build are not yet reconciled (an earlier `.ninja_log` extraction came
+out garbled — column shift — needs re-extraction); the step-2 total
+(~418 min, including one OOM restart of `1-8`) is of the same order as the
+pre-merge sm_86 per-TU figures (~453 min total for the six) — no PR-#33
+speedup on sm_86. The built binary failed at load (missing FA quant
+kernels → `54c474791`; status=4 arena query → `b5a1d2754`) — incremental
+rebuild required before evaluation.
 
 ### 2.2 CPU-only sanity build (no GPU needed)
 
