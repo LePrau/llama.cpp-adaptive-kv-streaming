@@ -748,7 +748,10 @@ static constexpr bool mmvq_tall_ext_type(ggml_type type) {
            type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q6_K;
 }
 
-template <ggml_type type, int ncols_dst, bool has_fusion, bool has_gate, bool small_k = false, bool halve_iters = false, bool y_soa = false, bool tall = false>
+// has_gate gets a default (false): upstream's prepare_mmvq_kernels (PR #33) names this
+// template with the upstream 5-param convention (type, ncols, has_fusion[, small_k[, halve_iters]]),
+// which must keep resolving against the fork's 8-param signature.
+template <ggml_type type, int ncols_dst, bool has_fusion, bool has_gate = false, bool small_k = false, bool halve_iters = false, bool y_soa = false, bool tall = false>
 __launch_bounds__(calc_nwarps(type, ncols_dst, get_device_table_id(), small_k, halve_iters)*ggml_cuda_get_physical_warp_size(), 1)
 static __global__ void mul_mat_vec_q(
         const void * vx_ptr, const void * vy_ptr, const int32_t * ids_ptr, const ggml_cuda_mm_fusion_args_device fusion, float * dst_ptr,

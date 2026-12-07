@@ -338,6 +338,26 @@ llama-cli  -m model.gguf -ctk PTQ1_0 -p "..."          # generation smoke test
     auto-registered (as are the new `test-cuda-mmq-init` /
     `test-kv-stream-pages` tests). No-truncation semantic sweep re-run as
     final gate (348 files — see §3 round 5).
+17. **MMVQ preflight template-naming defect — sm_120 host build failure (2026-12-06, Paul's
+    manual `nvcc` run on the merged tip):** `prepare_mmvq_kernels<type>` (upstream's new
+    kernel-preflight, PR #33) names `mul_mat_vec_q` with the UPSTREAM 5-param convention
+    (`<type, ncols, has_fusion[, small_k[, halve_iters]]>`), but the fork's template (kept
+    in the merge, `mmvq.cu:751`) has 8 params — `<type, ncols, has_fusion, has_gate, small_k,
+    halve_iters, y_soa, tall>` — with `has_gate` **no default**. The 3-arg names
+    (`mul_mat_vec_q<type,1,false>` etc., `mmvq.cu:1632-1637`) therefore leave `has_gate`
+    undeducible → nvcc `cannot determine which instance of function template
+    "mul_mat_vec_q" is intended`, 23×5 sites (one per weight type in the
+    `ggml_cuda_mmvq_prepare_kernels` switch), 100-error limit hit, every quant type.
+    **Root cause: auto-merge interaction** — upstream's preflight block landed in the
+    fork's 8-param template unchanged. **Fix:** give `has_gate` a `= false` default —
+    every upstream name then resolves to exactly the upstream semantics (3-arg:
+    `small_k=false`; 4-arg: `small_k=true`; 5-arg GB10: `halve_iters=true`), and all fork
+    call sites are unaffected (the launcher wrapper at `mmvq.cu:1524` passes all 8 params
+    explicitly). Verified in-VM: `g++ -fsyntax-only` on `mmvq.cu` — the 207
+    "insufficient contextual information to determine type" errors on the preflight lines
+    (which the round-5 triage had MISCLASSIFIED as launch-syntax cascade) are gone;
+    only the known `<<<` launch-syntax FP class remains (13 errors, all
+    `[-Wtemplate-body]` in `mmq.cuh`/`mmq-pq2-j128.cuh`/`common.cuh`).
 
 ## 3. VM image status
 
@@ -412,6 +432,22 @@ llama-cli  -m model.gguf -ctk PTQ1_0 -p "..."          # generation smoke test
   throughout); zero new real defects; zero occurrences of any excised-family
   symbol in the log. The no-truncation sweep is the final in-VM gate for the
   link fix — host nvcc re-link is the remaining verification.**
+  **Round 5 done (2026-12-06, after the item-16 upstream sync; source + headers
+  on tmpfs at `/tmp/sweeplocal` due to degraded FUSE, serial tail for the final
+  34 template-instance files to keep the 1 GB VM from thrashing): 348 files
+  (345 + 3 new `kv-stream-pages*`), 348 FAIL blocks, 6395 error lines, 210
+  unique messages — all map onto the known FP classes (launch syntax incl.
+  the `mmq_args` member cascade, stub gaps, sweep-config, standalone-`.cuh`
+  wrapper include-order). The 3 new upstream files show only known classes.
+  Zero excised-family symbols. A/B against the pre-sync worktree: the 3 prism
+  `mmq-instance-p{q,t}*.cu` TUs + the `iq2_s` control have **byte-identical
+  error sets** pre/post sync. **One real defect found — and initially
+  misclassified:** the 207 "insufficient contextual information to determine
+  type" errors on `mmvq.cu:1632-1637` were the item-17 template-naming defect
+  (g++'s wording for it; nvcc's "cannot determine which instance" is the
+  unambiguous form — Paul's sm_120 build hit it first). Fixed (item 17);
+  re-run on `mmvq.cu` clean. **Lesson: for code new in the sync, A/B the new
+  symbols themselves, not just the files that already existed.**
 - **Fixed — host build blocker #1 (Barricade nvcc error "unbeendetes #else"
   at `ggml-cuda.cu:4764`):** `ggml_cuda_topk_moe_group_fusion` — the auto-merge
   took prism's `#if defined(GGML_USE_HIP) ... #else` wrapper but fork's function
