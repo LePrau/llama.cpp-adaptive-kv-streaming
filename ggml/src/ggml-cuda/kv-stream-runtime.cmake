@@ -6,7 +6,17 @@ function(ggml_cuda_kv_stream_runtime_instances directory output_directory output
         list(GET shape 0 KV_STREAM_COLUMNS)
         list(GET shape 1 KV_STREAM_GROUPS)
         set(path "${output_directory}/kv-stream-mma-runtime-${geometry}.cu")
-        configure_file("${directory}/kv-stream-mma-runtime-instance.cu.in" "${path}" @ONLY)
+        # configure_file() rewrites its output on every CMake run even when the content is
+        # unchanged (new mtime), which would invalidate the six heavy runtime objects on any
+        # reconfigure. Write only when the content actually changes:
+        configure_file("${directory}/kv-stream-mma-runtime-instance.cu.in" "${path}.new" @ONLY)
+        file(READ "${path}.new" new_content)
+        file(READ "${path}" old_content ERROR_FILE_NOT_FOUND)
+        if(NOT old_content STREQUAL new_content)
+            file(RENAME "${path}.new" "${path}")
+        else()
+            file(REMOVE "${path}.new")
+        endif()
         list(APPEND sources "${path}")
     endforeach()
     set(${output_sources} ${sources} PARENT_SCOPE)

@@ -45,11 +45,17 @@
 #   --fa-quants LIST    GGML_CUDA_FA_QUANTS (default: the acceptance-tested
 #                       set "q8_0-q4_0,q8_0-q8_0,q4_0-q4_0,pq2_0m-f16,
 #                       pq2_0m-pq2_0m,q4_0-pq2_0m"; f16-f16 is always
-#                       compiled). Changing it on an existing build dir only
+#                       compiled). On an existing build dir it only
 #                       (re)compiles the affected fattn-vec-instance-*.cu
 #                       objects — never the heavy MMA runtimes, whose compile
 #                       lines carry no FA defines (verified: zero GGML_CUDA_FA
-#                       occurrences in build.ninja).
+#                       occurrences in build.ninja) — but it only takes
+#                       effect there when you also pass --reconfigure.
+#   --reconfigure       re-run CMake on an existing build dir (needed to
+#                       apply new --fa-quants / --cmake-arg values). The
+#                       generated kv-stream-mma-runtime-*.cu sources are
+#                       content-guarded, so a reconfigure leaves the heavy
+#                       objects alone unless their content actually changes.
 #   --min-free-gb N     RAM+swap needed for the serial heavy phase (default
 #                       40 — the measured single-TU cicc peak)
 #   --job-peak-gb N     estimated RAM of one non-heavy TU (default 8); caps J
@@ -80,6 +86,7 @@ JOB_PEAK_GB=8
 FA_QUANTS="q8_0-q4_0,q8_0-q8_0,q4_0-q4_0,pq2_0m-f16,pq2_0m-pq2_0m,q4_0-pq2_0m"
 MAX_J=0
 HEAVY_PATTERN='kv-stream-mma-runtime-[^/]*\.cu\.o$'
+RECONFIGURE=0
 ACCEPT_RISK=0
 PLAN_ONLY=0
 NINJA="ninja"
@@ -107,6 +114,7 @@ while [ $# -gt 0 ]; do
     --ninja)         NINJA=${2:?}; shift 2 ;;
     --cmake)         CMAKE=${2:?}; shift 2 ;;
     --cmake-arg)     EXTRA_CMAKE+=("${2:?}"); shift 2 ;;
+    --reconfigure)   RECONFIGURE=1; shift ;;
     --accept-risk)   ACCEPT_RISK=1; shift ;;
     --plan)          PLAN_ONLY=1; shift ;;
     -h|--help)       usage; exit 0 ;;
@@ -139,31 +147,44 @@ gate() {
   fi
 }
 
-# ---- configure (always: cmake is idempotent — an unchanged cache yields an
-#      unchanged build.ninja, so re-running triggers no spurious rebuilds;
-#      this is what lets --fa-quants / --cmake-arg take effect on existing
-#      build dirs) -----------------------------------------------------------
+# ---- configure --------------------------------------------------------------
+# Fresh dirs: configure. Existing dirs: NOT reconfigured by default — the
+# generated kv-stream-mma-runtime-*.cu sources are content-guarded (see
+# kv-stream-runtime.cmake), but a reconfigure is still the one moment where
+# CMake can rewrite build files; keep it an explicit act.
+cmake_configure() {
+  "$CMAKE" -B "$BUILD_DIR" -G Ninja \
+    -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DGGML_NATIVE=OFF \
+    -DGGML_CUDA=ON \
+    ${ARCH:+-DCMAKE_CUDA_ARCHITECTURES="$ARCH"} \
+    -DGGML_CUDA_FA_QUANTS="$FA_QUANTS" \
+    -DLLAMA_BUILD_TESTS=OFF \
+    -DLLAMA_USE_PREBUILT_UI=OFF \
+    "${EXTRA_CMAKE[@]+"${EXTRA_CMAKE[@]}"}" \
+    .
+}
+
 if [ ! -f "$BUILD_DIR/build.ninja" ]; then
   [ -n "$ARCH" ] || die "fresh build dir '${BUILD_DIR}': pass --arch (e.g. --arch 86)"
   info "configuring ${BUILD_DIR}/ (arch=${ARCH}, ${BUILD_TYPE})"
+  cmake_configure
 else
   if [ -n "$ARCH" ]; then
     cached=$(grep -m1 '^CMAKE_CUDA_ARCHITECTURES:' "$BUILD_DIR/CMakeCache.txt" | cut -d= -f2 || true)
     [ "$cached" = "$ARCH" ] || die "existing '${BUILD_DIR}' was configured for arch '${cached:-?}', you passed --arch ${ARCH} — use a different --build-dir or omit --arch"
   fi
-  info "reconfiguring existing ${BUILD_DIR}/"
+  cached_fa=$(grep -m1 '^GGML_CUDA_FA_QUANTS:' "$BUILD_DIR/CMakeCache.txt" | cut -d= -f2 || true)
+  if [ "$RECONFIGURE" -eq 1 ]; then
+    info "reconfiguring existing ${BUILD_DIR}/ (--reconfigure)"
+    cmake_configure
+  elif [ "$cached_fa" != "$FA_QUANTS" ] || [ "${#EXTRA_CMAKE[@]}" -gt 0 ]; then
+    warn "existing '${BUILD_DIR}': cached GGML_CUDA_FA_QUANTS='${cached_fa:-<unset>}' differs from this run's '${FA_QUANTS}' (or extra -D args were given) — pass --reconfigure to apply"
+  else
+    info "reusing existing ${BUILD_DIR}/ (no reconfigure)"
+  fi
 fi
-"$CMAKE" -B "$BUILD_DIR" -G Ninja \
-  -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
-  -DBUILD_SHARED_LIBS=OFF \
-  -DGGML_NATIVE=OFF \
-  -DGGML_CUDA=ON \
-  ${ARCH:+-DCMAKE_CUDA_ARCHITECTURES="$ARCH"} \
-  -DGGML_CUDA_FA_QUANTS="$FA_QUANTS" \
-  -DLLAMA_BUILD_TESTS=OFF \
-  -DLLAMA_USE_PREBUILT_UI=OFF \
-  "${EXTRA_CMAKE[@]+"${EXTRA_CMAKE[@]}"}" \
-  .
 
 # ---- discover targets -------------------------------------------------------
 # Object edges in CMake's build.ninja look like:
