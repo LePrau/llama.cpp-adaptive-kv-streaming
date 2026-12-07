@@ -153,6 +153,23 @@ evaluation session:**
    successful long-context run is functional proof of the fork's KV
    streaming.
 
+**Acceptance results (measured 2026-12-06, pre-merge sm_86 build, BarricadeX)** —
+**both PASS.** Details: `services/llm/kv-stream/pq-evaluation-2026-12-06.md`
+(workspace). Built tree: HEAD `019076c62` at build completion 03:13 UTC (newest code
+commit `6b5b6b80f`; later `016f5d01c` code-identical) — the **rollback commit** for
+this binary. Config: `kvstream pq` — KV **q8_0/q4_0**, `--shared-device-memory-mib
+2048`, `--recurrent-rollback vram`, `--no-context-shift`, FA on, batch 1024/ubatch
+512, `--spec-type draft-mtp` (n_max 3, p_min 0.8). Results: (1) model load + requests
+work (40+ tasks in the final instance, clean shutdown); (2) **peak context 116,133
+tokens** on `n_ctx_slot 131072` — >32k functional proof. Decode ~48–54 t/s at ~65k
+ctx, 24.36 t/s at 116k (tg_3s up to 60.81); prefill 63,570 tokens in 143 s (~444 t/s);
+MTP draft acceptance 0.843–0.983; VRAM 8012 MiB process / 9492 of 10240 MiB total.
+One crash mid-day: decode CUDA-graph allocation failure under VRAM pressure →
+recovery path → `GGML_ABORT` in `common_memory::seq_rm` (p0/p1 = -1,
+`common/common.cpp:1894`) — two defects (clean task-fail on graph alloc; no-range
+seq_rm handling); the merge left both files untouched. The prism KV-quant types
+(§2.4/§2.5) were **not** exercised in this run (standard q8_0/q4_0 KV) — still open.
+
 | Binary | What it covers |
 |---|---|
 | `build/tests/test-backend-ops` | GGML op suite: Gated-Delta-Net cases (fork signature), flash-attn precision sweep (type_KV now includes `GGML_TYPE_PQ2_0M`), mul_mat_id/fusion |
