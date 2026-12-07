@@ -1663,6 +1663,10 @@ bool ggml_cuda_mmvq_prepare_kernels(ggml_backend_cuda_context & ctx, const ggml_
         PREPARE_MMVQ(Q2_K); PREPARE_MMVQ(Q3_K); PREPARE_MMVQ(Q4_K); PREPARE_MMVQ(Q5_K); PREPARE_MMVQ(Q6_K);
         PREPARE_MMVQ(IQ2_XXS); PREPARE_MMVQ(IQ2_XS); PREPARE_MMVQ(IQ2_S); PREPARE_MMVQ(IQ3_XXS);
         PREPARE_MMVQ(IQ1_S); PREPARE_MMVQ(IQ1_M); PREPARE_MMVQ(IQ4_NL); PREPARE_MMVQ(IQ4_XS); PREPARE_MMVQ(IQ3_S);
+        // Fork ternary weight types: the mat-vec decode kernels exist (vec_dot_pq1_0/pq2_0/ptq1_0_q8_1,
+        // get_vec_dot_q_cuda above) and are runtime-dispatched; the operator-workspace query
+        // gates on this prepare, so they must be listed here or the query fails (status=4).
+        PREPARE_MMVQ(PQ1_0); PREPARE_MMVQ(PQ2_0); PREPARE_MMVQ(PTQ1_0);
         default: return false;
     }
 #undef PREPARE_MMVQ
