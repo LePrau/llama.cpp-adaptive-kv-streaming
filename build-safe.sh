@@ -51,11 +51,23 @@
 #                       lines carry no FA defines (verified: zero GGML_CUDA_FA
 #                       occurrences in build.ninja) — but it only takes
 #                       effect there when you also pass --reconfigure.
+#   --heavy-cuda-opts "…"  extra nvcc options for the heavy MMA runtime objects
+#                       only (default: "--Ofast-compile=Imid
+#                       -Xptxas=-O1,--allow-expensive-optimizations=false" — the
+#                       device-side fast-compile level plus ptxas -O1, both memory/
+#                       compile-time reducers for the ~40 GB cicc / ~54 GB ptxas
+#                       peaks; empty = stock defaults). Unlike --fa-quants, a
+#                       changed value DOES rebuild the heavy objects — on an
+#                       existing build dir it only takes effect with
+#                       --reconfigure.
 #   --reconfigure       re-run CMake on an existing build dir (needed to
-#                       apply new --fa-quants / --cmake-arg values). The
+#                       apply new --fa-quants / --heavy-cuda-opts / --cmake-arg
+#                       values). The
 #                       generated kv-stream-mma-runtime-*.cu sources are
 #                       content-guarded, so a reconfigure leaves the heavy
-#                       objects alone unless their content actually changes.
+#                       objects' sources alone unless their content actually
+#                       changes (the -O/ptxas options live in build.ninja,
+#                       not in the generated sources).
 #   --min-free-gb N     RAM+swap needed for the serial heavy phase (default
 #                       40 — the measured single-TU cicc peak)
 #   --job-peak-gb N     estimated RAM of one non-heavy TU (default 8); caps J
@@ -84,6 +96,7 @@ BUILD_TYPE="Release"
 MIN_FREE_GB=40
 JOB_PEAK_GB=8
 FA_QUANTS="q8_0-q4_0,q8_0-q8_0,q4_0-q4_0,pq2_0m-f16,pq2_0m-pq2_0m,q4_0-pq2_0m"
+HEAVY_CUDA_OPTS="--Ofast-compile=Imid -Xptxas=-O1,--allow-expensive-optimizations=false"
 MAX_J=0
 HEAVY_PATTERN='kv-stream-mma-runtime-[^/]*\.cu\.o$'
 RECONFIGURE=0
@@ -109,6 +122,7 @@ while [ $# -gt 0 ]; do
     --min-free-gb)   MIN_FREE_GB=${2:?}; shift 2 ;;
     --job-peak-gb)   JOB_PEAK_GB=${2:?}; shift 2 ;;
     --fa-quants)     FA_QUANTS=${2:?}; shift 2 ;;
+    --heavy-cuda-opts) HEAVY_CUDA_OPTS=${2:?}; shift 2 ;;
     --max-j)         MAX_J=${2:?}; shift 2 ;;
     --heavy-pattern) HEAVY_PATTERN=${2:?}; shift 2 ;;
     --ninja)         NINJA=${2:?}; shift 2 ;;
@@ -160,6 +174,7 @@ cmake_configure() {
     -DGGML_CUDA=ON \
     ${ARCH:+-DCMAKE_CUDA_ARCHITECTURES="$ARCH"} \
     -DGGML_CUDA_FA_QUANTS="$FA_QUANTS" \
+    -DGGML_HEAVY_CUDA_OPTS="$HEAVY_CUDA_OPTS" \
     -DLLAMA_BUILD_TESTS=OFF \
     -DLLAMA_USE_PREBUILT_UI=OFF \
     "${EXTRA_CMAKE[@]+"${EXTRA_CMAKE[@]}"}" \
@@ -175,12 +190,14 @@ else
     cached=$(grep -m1 '^CMAKE_CUDA_ARCHITECTURES:' "$BUILD_DIR/CMakeCache.txt" | cut -d= -f2 || true)
     [ "$cached" = "$ARCH" ] || die "existing '${BUILD_DIR}' was configured for arch '${cached:-?}', you passed --arch ${ARCH} — use a different --build-dir or omit --arch"
   fi
-  cached_fa=$(grep -m1 '^GGML_CUDA_FA_QUANTS:' "$BUILD_DIR/CMakeCache.txt" | cut -d= -f2 || true)
+  # sed, not cut -f2: the cached value itself may contain '=' (the ptxas opts do)
+  cached_fa=$(grep -m1 '^GGML_CUDA_FA_QUANTS:' "$BUILD_DIR/CMakeCache.txt" | sed 's/^[^=]*=//' || true)
+  cached_heavy=$(grep -m1 '^GGML_HEAVY_CUDA_OPTS:' "$BUILD_DIR/CMakeCache.txt" | sed 's/^[^=]*=//' || true)
   if [ "$RECONFIGURE" -eq 1 ]; then
     info "reconfiguring existing ${BUILD_DIR}/ (--reconfigure)"
     cmake_configure
-  elif [ "$cached_fa" != "$FA_QUANTS" ] || [ "${#EXTRA_CMAKE[@]}" -gt 0 ]; then
-    warn "existing '${BUILD_DIR}': cached GGML_CUDA_FA_QUANTS='${cached_fa:-<unset>}' differs from this run's '${FA_QUANTS}' (or extra -D args were given) — pass --reconfigure to apply"
+  elif [ "$cached_fa" != "$FA_QUANTS" ] || [ "$cached_heavy" != "$HEAVY_CUDA_OPTS" ] || [ "${#EXTRA_CMAKE[@]}" -gt 0 ]; then
+    warn "existing '${BUILD_DIR}': cached GGML_CUDA_FA_QUANTS='${cached_fa:-<unset>}' / GGML_HEAVY_CUDA_OPTS='${cached_heavy:-<unset>}' differ from this run (or extra -D args were given) — pass --reconfigure to apply"
   else
     info "reusing existing ${BUILD_DIR}/ (no reconfigure)"
   fi
