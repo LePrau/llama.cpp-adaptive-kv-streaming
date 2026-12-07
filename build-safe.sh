@@ -52,14 +52,13 @@
 #                       occurrences in build.ninja) — but it only takes
 #                       effect there when you also pass --reconfigure.
 #   --heavy-cuda-opts "…"  extra nvcc options for the heavy MMA runtime objects
-#                       only (default: "-Xptxas=-O1,--allow-expensive-optimizations=false"
-#                       — ptxas -O1 + expensive optimizations off, memory/compile-time
-#                       reducers for the ~54 GB ptxas peak; the device-side fast-compile
-#                       level (--Ofast-compile, cicc's ~40 GB peak) is pending the real
-#                       value names — nvcc 13.5 rejects the doc's "Imid"; empty = stock
-#                       defaults). Unlike --fa-quants, a changed value DOES rebuild the
-#                       heavy objects — on an existing build dir it only takes effect
-#                       with --reconfigure.
+#                       only (default: "--Ofast-compile=mid
+#                       -Xptxas=-O1,--allow-expensive-optimizations=false" — the
+#                       device-side fast-compile level (cicc's ~40 GB peak) plus ptxas
+#                       -O1 with expensive optimizations off (ptxas's ~54 GB peak);
+#                       empty = stock defaults). Unlike --fa-quants, a changed value
+#                       DOES rebuild the heavy objects — on an existing build dir it
+#                       only takes effect with --reconfigure.
 #   --reconfigure       re-run CMake on an existing build dir (needed to
 #                       apply new --fa-quants / --heavy-cuda-opts / --cmake-arg
 #                       values). The
@@ -96,10 +95,8 @@ BUILD_TYPE="Release"
 MIN_FREE_GB=40
 JOB_PEAK_GB=8
 FA_QUANTS="q8_0-q4_0,q8_0-q8_0,q4_0-q4_0,pq2_0m-f16,pq2_0m-pq2_0m,q4_0-pq2_0m"
-# ptxas side only for now: nvcc 13.5 rejects the doc's "Imid" value for
-# --Ofast-compile (see the comment in ggml/CMakeLists.txt) — re-add
-# "--Ofast-compile=<level> " once the real values are known (nvcc --help).
-HEAVY_CUDA_OPTS="-Xptxas=-O1,--allow-expensive-optimizations=false"
+# 'mid' = the balanced fast-compile tier (real values: 0/max/mid/min, nvcc --help)
+HEAVY_CUDA_OPTS="--Ofast-compile=mid -Xptxas=-O1,--allow-expensive-optimizations=false"
 MAX_J=0
 HEAVY_PATTERN='kv-stream-mma-runtime-[^/]*\.cu\.o$'
 RECONFIGURE=0

@@ -208,11 +208,10 @@ option(GGML_CUDA_FA                         "ggml: compile ggml FlashAttention C
 option(GGML_CUDA_FA_ALL_QUANTS              "ggml: compile all quants for FlashAttention"     OFF)
 set   (GGML_CUDA_FA_QUANTS "q4_0-q4_0;q8_0-q8_0;f16-f16;bf16-bf16;f8_e4m3-f8_e4m3;q4_0-pq2_0m;pq2_0m-pq2_0m" CACHE STRING
                                             "ggml: FlashAttention K-V type combinations to compile, \"all\" or a list such as \"q8_0-q8_0;q8_0-q4_0\"")
-# NB: the CUDA 13.5 doc §4.2.3.15 lists -Ofast-compile values as Imax/Imid/Imin/I0,
-# but nvcc 13.5 rejects "Imid" ("Value 'Imid' is not defined") — the PDF's value list is
-# suspect (it drops space glyphs, so "Imid" may be "I mid" etc.). Re-add
-# "--Ofast-compile=<level> " once the real values are known (nvcc --help).
-set   (GGML_HEAVY_CUDA_OPTS "-Xptxas=-O1,--allow-expensive-optimizations=false" CACHE STRING
+# -Ofast-compile values are '0','max','mid','min' (nvcc 13.5 --help; the doc
+# PDF's "Imid" etc. are list marker + value — nvcc rejects "Imid" verbatim).
+# 'mid' = the balanced tier: disables expensive optimizations.
+set   (GGML_HEAVY_CUDA_OPTS "--Ofast-compile=mid -Xptxas=-O1,--allow-expensive-optimizations=false" CACHE STRING
                                             "ggml: extra nvcc options applied ONLY to the heavy kv-stream MMA runtime objects (space list: -Ofast-compile = device fast-compile level, -Xptxas = ptxas options); empty = stock defaults (ptxas -O3). See BUILD-VERIFY.md §2.1")
 option(GGML_CUDA_GRAPHS                     "ggml: use CUDA graphs (llama.cpp only)"          ${GGML_CUDA_GRAPHS_DEFAULT})
 option(GGML_CUDA_NCCL                       "ggml: use NVIDIA Collective Comm. Library"       ON)

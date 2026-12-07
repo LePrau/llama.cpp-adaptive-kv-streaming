@@ -126,21 +126,25 @@ for future heavy TUs (apply *before* the TU, not mid-build):
 from the hot path).
 
 **Heavy-TU compile options (added 2026-12-07; `--heavy-cuda-opts` in
-build-safe.sh):** default `-Xptxas=-O1,--allow-expensive-optimizations=false`,
-applied to the six MMA runtime objects only (per-file `COMPILE_OPTIONS`).
-Per the CUDA compiler driver doc 13.5: ptxas `-O` defaults to **3**
-(§4.2.9.1.19), and expensive optimizations ("maximum available resources
-(memory and compile-time)") are on by default for `-O >= 2` (§4.2.9.1.1) —
-so `-O1` switches them off (the explicit `false` is belt-and-braces). The
-device-side fast-compile knob `-Ofast-compile` (§4.2.3.15; nvcc's `-O` is
-host-only, §4.2.3.14) is **pending**: the doc lists the values as
-`Imax`/`Imid`/`Imin`/`I0`, but nvcc 13.5 rejects `Imid` ("Value 'Imid' is
-not defined for option 'Ofast-compile'"), and the doc PDF drops space
-glyphs throughout ("Imid" may really be "I mid" — a list marker + value).
-Re-add `--Ofast-compile=<level>` once the real names are known
-(`nvcc --help | grep -B2 -A12 fast-compile`). A changed value rebuilds
-exactly the six heavy objects + relink (the options live in build.ninja;
-the generated sources are content-guarded).
+build-safe.sh):** default `--Ofast-compile=mid
+-Xptxas=-O1,--allow-expensive-optimizations=false`, applied to the six MMA
+runtime objects only (per-file `COMPILE_OPTIONS`). Per the CUDA compiler
+driver doc 13.5: ptxas `-O` defaults to **3** (§4.2.9.1.19), and expensive
+optimizations ("maximum available resources (memory and compile-time)") are
+on by default for `-O >= 2` (§4.2.9.1.1) — so `-O1` switches them off (the
+explicit `false` is belt-and-braces). The device-side fast-compile knob
+`-Ofast-compile` (§4.2.3.15; nvcc's `-O` is host-only, §4.2.3.14) is set to
+**`mid`** ("balance compile time and runtime, disabling expensive
+optimizations"). The real values are `'0'`, `'max'`, `'mid'`, `'min'`
+(measured from `nvcc 13.5 --help`); the doc PDF's "Imid"/"Imax"/"Imin"/
+"I0" are list markers + values — nvcc rejects `Imid` verbatim ("Value
+'Imid' is not defined for option 'Ofast-compile'"; the PDF drops space
+glyphs throughout). Note: the base `CMAKE_CUDA_FLAGS=-Xptxas -O1` (from the
+initial configure of these builds) already ran ptxas at -O1, so the measured
+OOM happened at ptxas -O1 — the explicit `-O1` here pins it regardless of
+base flags, and the `-Ofc` tier is the remaining (cicc-side) reducer. A
+changed value rebuilds exactly the six heavy objects + relink (the options
+live in build.ninja; the generated sources are content-guarded).
 
 **Measured build time (Barricade, 2026-12-05/06, from `build/.ninja_log` v7,
 745 entries):**
