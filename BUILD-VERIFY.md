@@ -126,20 +126,21 @@ for future heavy TUs (apply *before* the TU, not mid-build):
 from the hot path).
 
 **Heavy-TU compile options (added 2026-12-07; `--heavy-cuda-opts` in
-build-safe.sh):** default `--Ofast-compile=Imid
--Xptxas=-O1,--allow-expensive-optimizations=false`, applied to the six MMA
-runtime objects only (per-file `COMPILE_OPTIONS`). Per the CUDA compiler
-driver doc 13.5: ptxas `-O` defaults to **3** (§4.2.9.1.19), and expensive
-optimizations ("maximum available resources (memory and compile-time)") are
-on by default for `-O >= 2` (§4.2.9.1.1) — so `-O1` switches them off (the
-explicit `false` is belt-and-braces); `-Ofast-compile` (§4.2.3.15) is the
-**device-side** fast-compile knob (levels `I0`/`Imin`/`Imid`/`Imax`, off by
-default; `Imid` = "balance compile time and runtime, disabling expensive
-optimizations") — nvcc's `-O` is host-only (§4.2.3.14), hence the separate
-`-Ofc`. A changed value rebuilds exactly the six heavy objects + relink
-(the options live in build.ninja; the generated sources are content-
-guarded). `--Ofast-compile` needs a nvcc that has the option (13.5 doc);
-on an older toolkit, drop the `-Ofc` part of the default.
+build-safe.sh):** default `-Xptxas=-O1,--allow-expensive-optimizations=false`,
+applied to the six MMA runtime objects only (per-file `COMPILE_OPTIONS`).
+Per the CUDA compiler driver doc 13.5: ptxas `-O` defaults to **3**
+(§4.2.9.1.19), and expensive optimizations ("maximum available resources
+(memory and compile-time)") are on by default for `-O >= 2` (§4.2.9.1.1) —
+so `-O1` switches them off (the explicit `false` is belt-and-braces). The
+device-side fast-compile knob `-Ofast-compile` (§4.2.3.15; nvcc's `-O` is
+host-only, §4.2.3.14) is **pending**: the doc lists the values as
+`Imax`/`Imid`/`Imin`/`I0`, but nvcc 13.5 rejects `Imid` ("Value 'Imid' is
+not defined for option 'Ofast-compile'"), and the doc PDF drops space
+glyphs throughout ("Imid" may really be "I mid" — a list marker + value).
+Re-add `--Ofast-compile=<level>` once the real names are known
+(`nvcc --help | grep -B2 -A12 fast-compile`). A changed value rebuilds
+exactly the six heavy objects + relink (the options live in build.ninja;
+the generated sources are content-guarded).
 
 **Measured build time (Barricade, 2026-12-05/06, from `build/.ninja_log` v7,
 745 entries):**
