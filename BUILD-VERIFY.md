@@ -128,13 +128,26 @@ an overnight run is the plan.
   25.3 min, `kv-stream-mma-runtime-4-8.cu` 23.9 min — the six together ≈ 65 %
   of a clean build. These are also the TUs behind the 40 GB cicc OOM: the
   one crash in between was parallel nvcc instances eating the 71 GB swap.
-- **Planning number for the Qube sm_120 build: ≈ 12 h serial** (`-j1` +
-  swap, overnight slot).
+- ~~Planning number for the Qube sm_120 build: ≈ 12 h serial~~ —
+  **superseded by the measured result below.**
 
-This is the first full **CUDA** configure + link of the merged tree — the
-part the VM checks cannot substitute for (the VM has already covered the CPU
-configure + partial link). Any configure error points at a CMakeLists/include
-problem the syntax pass could not see.
+**Measured build time (sm_120, Barricade, 2026-12-07, `build-safe.sh`,
+post-merge tip `0029db04a`): clean build ≈ 35.7 min total (2144 s)** —
+step 1: 462 light objects in 676 s; step 2: the **same six**
+`kv-stream-mma-runtime-*.cu` TUs serial in 1460 s (~4 min each); step 3: link
+in 8 s. **No 40 GB cicc explosion, no RAM-gate abort** — the hotspot is
+architecture-dependent: the same TUs take ~25–177 min on sm_86 but ~4 min on
+sm_120a. The build also verifies both preflight fixes (`f6a98ba4e`,
+`0029db04a`) through real nvcc. Warnings: only upstream
+`mtmd-graph.h` deprecated-enum-conversion (ignore) and the expected offline
+UI-assets notice. Open: does the merged tree stay fast on sm_86 too (in
+progress — if it is, the speedup is upstream PR #33's; if not, it is
+arch-specific). Implication: sm_120 re-builds for the Qube are a ~36-min
+iteration, no overnight slot needed.
+
+The first full **CUDA** build of the merged tree succeeded on sm_120
+(2026-12-07); the sm_86 rebuild of the merged tree was still running when
+this was written.
 
 ### 2.2 CPU-only sanity build (no GPU needed)
 
