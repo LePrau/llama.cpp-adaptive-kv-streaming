@@ -880,11 +880,24 @@ static __global__ void quantize_mmq_q8_1(
 bool prepare_quantize_row_q8_1_cuda() {
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
     cudaFuncAttributes attributes{};
-    const auto status = cudaFuncGetAttributes(&attributes, (const void *) quantize_q8_1);
-    if (status != cudaSuccess) {
-        GGML_LOG_ERROR("CUDA MMVQ activation preflight failed: %s\n", cudaGetErrorString(status));
-        (void) cudaGetLastError();
-        return false;
+    // Fork's quantize_q8_1 is templated on ggml_cuda_q8_1_layout (upstream's is a plain
+    // kernel, so upstream's preflight named it bare) — preflight every layout the runtime
+    // can launch from quantize_row_q8_1_cuda (MMQ_D4 is not one: those rows are written by
+    // fwht_quantize_q8_1 in the fused prefill rotation).
+    const void * kernels[] = {
+        (const void *) quantize_q8_1<GGML_CUDA_Q8_1_AOS>,
+        (const void *) quantize_q8_1<GGML_CUDA_Q8_1_SOA_ISUM>,
+        (const void *) quantize_q8_1<GGML_CUDA_Q8_1_PT>,
+        (const void *) quantize_q8_1<GGML_CUDA_Q8_1_PQ2>,
+        (const void *) quantize_q8_1<GGML_CUDA_Q8_1_Q1B>,
+    };
+    for (const void * kernel : kernels) {
+        const auto status = cudaFuncGetAttributes(&attributes, kernel);
+        if (status != cudaSuccess) {
+            GGML_LOG_ERROR("CUDA MMVQ activation preflight failed: %s\n", cudaGetErrorString(status));
+            (void) cudaGetLastError();
+            return false;
+        }
     }
 #endif
     return true;

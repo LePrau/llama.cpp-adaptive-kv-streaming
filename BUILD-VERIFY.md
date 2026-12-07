@@ -358,6 +358,22 @@ llama-cli  -m model.gguf -ctk PTQ1_0 -p "..."          # generation smoke test
     (which the round-5 triage had MISCLASSIFIED as launch-syntax cascade) are gone;
     only the known `<<<` launch-syntax FP class remains (13 errors, all
     `[-Wtemplate-body]` in `mmq.cuh`/`mmq-pq2-j128.cuh`/`common.cuh`).
+18. **Second instance of the item-17 class — quantize.cu activation preflight
+    (2026-12-06, Paul's sm_120 build, second build stop):** upstream's
+    `quantize_q8_1` is a plain kernel, so its new `prepare_quantize_row_q8_1_cuda()`
+    (auto-merged at `quantize.cu:877`) takes the address of it **bare**; the
+    fork's `quantize_q8_1` (`quantize.cu:70`) is `template <ggml_cuda_q8_1_layout
+    layout>` → `cannot determine which instance`, arch-independent. **Fix:** the
+    preflight now iterates the 5 layouts the runtime actually launches from
+    `quantize_row_q8_1_cuda` (`AOS`, `SOA_ISUM`, `PT`, `PQ2`, `Q1B` — `MMQ_D4`
+    excluded: those rows are written by `fwht_quantize_q8_1` in the fused prefill
+    rotation, so `quantize_q8_1<MMQ_D4>` is never instantiated). Verified in-VM:
+    the round-5 g++ error on the line ("overloaded function with no contextual
+    type information" — g++'s third wording for this class; also misclassified)
+    is gone; only known FP classes remain (launch syntax + pre-existing stub gaps
+    `atomicOr`/`__float2int_rn`, present in the round-5 log unchanged). Full
+    `cudaFuncGetAttributes` scan of the merged tree: every other site names fully
+    specialized templates or kernel pointers — no further instances of the class.
 
 ## 3. VM image status
 
@@ -441,13 +457,19 @@ llama-cli  -m model.gguf -ctk PTQ1_0 -p "..."          # generation smoke test
   wrapper include-order). The 3 new upstream files show only known classes.
   Zero excised-family symbols. A/B against the pre-sync worktree: the 3 prism
   `mmq-instance-p{q,t}*.cu` TUs + the `iq2_s` control have **byte-identical
-  error sets** pre/post sync. **One real defect found — and initially
-  misclassified:** the 207 "insufficient contextual information to determine
-  type" errors on `mmvq.cu:1632-1637` were the item-17 template-naming defect
-  (g++'s wording for it; nvcc's "cannot determine which instance" is the
-  unambiguous form — Paul's sm_120 build hit it first). Fixed (item 17);
-  re-run on `mmvq.cu` clean. **Lesson: for code new in the sync, A/B the new
-  symbols themselves, not just the files that already existed.**
+  error sets** pre/post sync. **Two real defects found — both of the same
+  class, both initially misclassified:** upstream's new kernel-preflight names
+  the fork's templated kernels with upstream's bare/shorter convention —
+  `mmvq.cu:1632-1637` (207 g++ "insufficient contextual information to
+  determine type" errors; item 17) and `quantize.cu:883` (g++ "overloaded
+  function with no contextual type information"; item 18). nvcc's "cannot
+  determine which instance of function template … is intended" is the
+  unambiguous form — Paul's sm_120 build hit both, one per build stop. Both
+  fixed; re-runs on both files clean (only known FP classes remain).
+  **Lesson: for code new in the sync, A/B the new symbols themselves, not
+  just the files that already existed — and treat any g++
+  "no contextual information"-family message on a kernel-address-taking line
+  as a candidate real defect, not a cascade.**
 - **Fixed — host build blocker #1 (Barricade nvcc error "unbeendetes #else"
   at `ggml-cuda.cu:4764`):** `ggml_cuda_topk_moe_group_fusion` — the auto-merge
   took prism's `#if defined(GGML_USE_HIP) ... #else` wrapper but fork's function
