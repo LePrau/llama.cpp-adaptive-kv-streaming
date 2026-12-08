@@ -190,8 +190,26 @@ out garbled — column shift — needs re-extraction); the step-2 total
 (~418 min, including one OOM restart of `1-8`) is of the same order as the
 pre-merge sm_86 per-TU figures (~453 min total for the six) — no PR-#33
 speedup on sm_86. The built binary failed at load (missing FA quant
-kernels → `54c474791`; status=4 arena query → `b5a1d2754`) — incremental
-rebuild required before evaluation.
+kernels → `54c474791`; status=4 arena query → `b5a1d2754`).
+
+**Incremental rebuild after the fixes (2026-12-07, `build-safe.sh`,
+COMPLETED):** 16811 s total — step 1 a no-op (3 s, all 462 light objects
+up to date), step 2 all six heavy TUs serial in 16792 s (≈ 2800 s/TU
+average, ≈ 46.7 min — of the same order as the pre-merge ~453 min total
+for the six, i.e. no PR-#33 speedup on sm_86), step 3 link 16 s. No OOM
+(`1-8` survived). One subtlety: the `--Ofast-compile=mid` option was
+**not applied** in this build — run 1 (stopped at `1-8`, pre-value-fix)
+had set the cache to the ptxas-only default, and run 2 ran without
+`--reconfigure`, so the drift warning fired but only warned; ninja's
+automatic CMake re-run (triggered by the CMakeLists.txt change) then
+preserved the cached value (`set(… CACHE …)` without FORCE does not
+overwrite). The heavy TUs compiled with
+`-Xptxas=-O1,--allow-expensive-optimizations=false` only, i.e. stock
+cicc tier (fast-compile off = full optimization) — no runtime downside,
+just the cicc compile-time reducer absent (this binary is the
+fully-optimized variant). Applying `-Ofc=mid` for real takes one
+`--reconfigure` (~16800 s, six-TU rebuild). The binary is ready for
+evaluation; the load-time FA/status=4 failures should be fixed.
 
 ### 2.2 CPU-only sanity build (no GPU needed)
 
