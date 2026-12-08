@@ -1,3 +1,71 @@
+## LePrau's* merge of troed's fork of Raymond's adaptive KV streaming with Prism-ML's low bit formats
+
+\* ackshually, Qwen3.8 did all the heavy lifting.
+
+> [!disclaimer]
+The whole merge was done by Qwen3.8 locally, it is likely that some performance optimizations are lost in translation.
+No guarantee that this works on your system, or that it matches the coding standards of llama.cpp or the forks.
+
+For 30xx series (architecture sm_86), building the large mma tensor thingies needs a LOT of RAM.
+I've hit more than 60GB usage at build time, so make sure you enable swap for building yourself.
+The included build-safe.sh should help with building by setting some flags, and running the heavy files single-threaded - let your agent explain the flags to you, or read the qwen-powered-flag explanations in the script.
+
+For 50xx series (architecture sm_120), the max usage for a single thread was about 8GB, so building that should be easy (if you aim to run on a 5060 8GB).
+
+>For details on the base forks, please refer to their repositories:
+>llama.cpp (base of it all): https://github.com/ggml-org/llama.cpp
+>Raymond's fork (kv streaming): https://github.com/RaymondHuang210129/llama.cpp-adaptive-kv-streaming
+>troed's fork (based on Raymond's): https://github.com/troed/llama.cpp-adaptive-kv-streaming
+>PrismMLs fork (enabling the low-bit quants of Bonsai): https://github.com/PrismML-Eng/llama.cpp
+
+### what to expect
+
+Measured on:
+ - 3080 10GB
+ - PCIe4 16x
+ - 32GB DDR4 RAM
+ - Ryzen 5600x
+ - Model Ternary-Bonsai-2.5-27B-PTQ1_0-mtp
+ - draft-n 3, p-min 0.8
+
+Prism llama build, 28k context q4/4 (full VRAM):
+900 t/s prefill
+70-140 t/s generation (depending on context size and MTP hit rate)
+
+This merged build,  with 131k context at q8/4:
+~400-600 t/s prefill
+~20-50 t/s generation (depending on context size and MTP hit rate, with a 1.5GB arena size)
+
+Extract from the llama server log, showing prefill and token generation at higher context usage:
+```
+[...]
+22.03.933.439 I slot print_timing: id  0 | task 13581 | prompt processing, n_tokens =  40694, progress = 1.00, t =  86.80 s / 468.82 tokens per second
+22.07.128.586 I slot print_timing: id  0 | task 13581 | n_gen =    157, tg =  51.65 t/s, tg_3s =  51.99 t/s  
+22.10.144.024 I slot print_timing: id  0 | task 13581 | n_gen =    304, tg =  50.20 t/s, tg_3s =  48.75 t/s  
+22.13.199.929 I slot print_timing: id  0 | task 13581 | n_gen =    485, tg =  53.24 t/s, tg_3s =  59.23 t/s  
+22.13.626.590 I slot print_timing: id  0 | task 13581 | prompt eval time =   86990.53 ms / 40698 tokens (    2.14 ms per token,   467.84 tokens per second)  
+22.13.626.594 I slot print_timing: id  0 | task 13581 |        eval time =    9518.02 ms /   510 tokens (   18.70 ms per token,    53.48 tokens per second)  
+22.13.626.595 I slot print_timing: id  0 | task 13581 |       total time =   96508.55 ms / 41208 tokens  
+22.13.626.595 I slot print_timing: id  0 | task 13581 |    graphs reused =       5986  
+22.13.626.596 I slot print_timing: id  0 | task 13581 |   graph reallocs =          0    /     0        (same size) / (changed size)  
+22.13.626.599 I slot print_timing: id  0 | task 13581 | draft acceptance = 0.90938 (  291 accepted /   320 generated), mean len =  2.98  
+22.13.627.837 I slot      release: id  0 | task 13581 | stop processing: n_tokens = 49983, truncated = 0  
+22.17.288.745 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.998 (> 0.100 thold), f_keep = 1.000  
+22.17.289.235 I slot launch_slot_: id  0 | task 13843 | processing task, is_child = 0
+[...]
+60.13.550.740 I slot print_timing: id  0 | task 33097 | n_gen =   4777, tg =  26.93 t/s, tg_3s =  23.95 t/s  
+60.16.602.444 I slot print_timing: id  0 | task 33097 | n_gen =   4850, tg =  26.88 t/s, tg_3s =  23.92 t/s  
+60.17.161.766 I slot print_timing: id  0 | task 33097 | prompt eval time =    1500.34 ms /   249 tokens (    6.03 ms per token,   165.96 tokens per second)  
+60.17.161.770 I slot print_timing: id  0 | task 33097 |        eval time =  180949.35 ms /  4867 tokens (   37.19 ms per token,    26.89 tokens per second)  
+60.17.161.770 I slot print_timing: id  0 | task 33097 |       total time =  182449.69 ms /  5116 tokens  
+60.17.161.771 I slot print_timing: id  0 | task 33097 |    graphs reused =      13698  
+60.17.161.771 I slot print_timing: id  0 | task 33097 |   graph reallocs =          0    /     0        (same size) / (changed size)  
+60.17.161.774 I slot print_timing: id  0 | task 33097 | draft acceptance = 0.85761 ( 2596 accepted /  3027 generated), mean len =  2.71  
+60.17.164.437 I slot      release: id  0 | task 33097 | stop processing: n_tokens = 101735, truncated = 0  
+60.38.970.168 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.985 (> 0.100 thold), f_keep = 1.000  
+60.38.970.569 I slot launch_slot_: id  0 | task 35370 | processing task, is_child = 0
+```
+
 # troed's fork of Raymond's adaptive KV streaming
 
 This is a fork of
